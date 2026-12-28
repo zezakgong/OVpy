@@ -1,0 +1,90 @@
+    //依赖的网络请求、json解析库，必接
+    implementation("com.google.code.gson:gson:2.8.6")
+    implementation("com.squareup.okhttp3:okhttp:4.10.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
+
+    //---------------------TOPON------------------
+    //TU (Necessary)
+    api("com.thinkup.sdk:core-tpn:6.6.22.4")
+
+    //Androidx (Necessary)
+    api("androidx.appcompat:appcompat:1.6.1")
+    api("androidx.browser:browser:1.4.0")
+
+    //Fyber
+    api("com.thinkup.sdk:adapter-tpn-fyber:8.4.7.1.0")
+    api("com.fyber:marketplace-sdk:8.4.7")
+    api("com.google.android.gms:play-services-basement:18.9.0")
+    api("com.google.android.gms:play-services-ads-identifier:18.0.1")
+
+    //Bigo
+    api("com.thinkup.sdk:adapter-tpn-bigo:6.0.0.1.0")
+    api("com.bigossp:bigo-ads:6.0.0")
+
+    //Mintegral
+    api("com.thinkup.sdk:adapter-tpn-mintegral:17.1.71.1.0")
+    api("com.mbridge.msdk.oversea:mbridge_android_sdk:17.1.71")
+    api("androidx.recyclerview:recyclerview:1.1.0")
+
+    //AppLovin
+    api("com.thinkup.sdk:adapter-tpn-applovin:13.6.3.1.0")
+    api("com.applovin:applovin-sdk:13.6.3")
+
+    //Admob
+    api("com.thinkup.sdk:adapter-tpn-admob:25.4.0.1.1")
+    api("com.google.android.gms:play-services-ads:25.4.0")
+
+    //Facebook
+    api("com.thinkup.sdk:adapter-tpn-facebook:6.21.0.1.1")
+    //api("com.facebook.android:audience-network-sdk:6.21.0")
+    api("androidx.annotation:annotation:1.0.0")
+
+    //Moloco
+    api("com.thinkup.sdk:adapter-tpn-moloco:4.11.1.1.0")
+    api("com.moloco.sdk:moloco-sdk:4.11.1")
+
+    //UnityAds
+    api("com.thinkup.sdk:adapter-tpn-unityads:4.20.0.1.0")
+    api("com.unity3d.ads:unity-ads:4.20.0")
+
+    //Ironsource
+    api("com.thinkup.sdk:adapter-tpn-ironsource:9.2.0.1.3")
+    api("com.unity3d.ads-mediation:mediation-sdk:9.2.0")
+    api("com.google.android.gms:play-services-appset:16.0.2")
+    api("com.google.android.gms:play-services-ads-identifier:18.0.1")
+    api("com.google.android.gms:play-services-basement:18.1.0")
+
+    //TU Adx SDK(Necessary)
+    api("com.thinkup.sdk:adapter-tpn-agt:6.5.81.1.0")
+    api("com.aggregatortech.sdk:agt-ovsdk:6.5.81")
+
+    //Bidmachine
+    api("com.thinkup.sdk:adapter-tpn-bidmachine:3.7.1.1.0")
+    api("io.bidmachine:ads:3.7.1")
+
+    //-----------------------pangle--------------------
+    implementation("com.pangle.global:pag-sdk-m:8.1.6.3")
+    implementation("com.pangle.global:unity-adapter:4.16.0.2")
+    implementation("com.pangle.global:ironsource-adapter:8.10.0.2")
+    implementation("com.pangle.global:mintegral-adapter:16.9.91.1")
+    implementation("com.pangle.global:chartboost-adapter:9.8.3.2")
+    implementation("com.pangle.global:bigo-adapter:5.5.1.1")
+
+    implementation("androidx.annotation:annotation:1.0.0")
+    implementation("com.google.code.gson:gson:2.8.6")
+
+    //-----------------------firebase--------------------
+    implementation(platform("com.google.firebase:firebase-bom:32.7.2"))
+    implementation("com.google.firebase:firebase-messaging:23.4.0")
+    implementation("com.google.firebase:firebase-analytics")
+    implementation("androidx.multidex:multidex:2.0.1")
+    implementation("io.protostuff:protostuff-core:1.8.0")
+    implementation("io.protostuff:protostuff-runtime:1.8.0")
+
+    //-----------------------adjust--------------------
+    implementation("com.adjust.sdk:adjust-android:5.5.0")
+    implementation("com.android.installreferrer:installreferrer:2.2")
+
+    //adSurge
+    implementation("com.adsurge.sdk:adn-sdk:1.9.1")

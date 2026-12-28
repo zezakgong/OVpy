@@ -1,0 +1,7 @@
+<resources>
+    <string name="privacy_intro">Welcome to %1$s.\nTo provide and improve the game, information such as your device\'s IP address, operating system, and app usage may be collected.</string>
+    <string name="privacy_notice">Please read our %1$s to understand how information is collected, used, and shared with service providers. By choosing Agree and continue, you consent to the processing described in the policy.</string>
+    <string name="privacy_policy_link">Privacy Policy</string>
+    <string name="privacy_agree">Agree and continue</string>
+    <string name="privacy_decline">Decline</string>
+</resources>
