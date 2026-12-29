@@ -24,8 +24,8 @@ DKJ_APP_KEYS = {
     'appicad': {'应用ID': 'appicadAppId'},
 }
 
-# 渠道内的广告位名 → 加渠道前缀（topon_横幅）。两行格式和同行格式共用一张表。
-DKJ_AD_NAMES = ('外部插屏', '外部激励', '内部激励', '横幅')
+# 渠道内的广告位名 → 加渠道前缀（topon_横幅 / pangle_原生横幅 / topon_内部插屏 等）。两行格式和同行格式共用一张表。
+DKJ_AD_NAMES = ('外部插屏', '外部激励', '内部激励', '横幅', '原生横幅', '内部插屏')
 
 # 模板里的固定值；输入里给了同名 key 就用输入的
 DKJ_DEFAULT_API_TRACE_PWD = 'xmpgjklexmpgjkle'
@@ -117,9 +117,12 @@ def dkj_build_json(config):
         'toponAppId': config.get('toponAppId', ''),
         'toponAppKey': config.get('toponAppKey', ''),
         'pangleAppId': config.get('pangleAppId', ''),
+        'pangleInter': config.get('pangle_内部插屏', ''),
+        'pangleBanner': config.get('pangle_横幅', ''),
+        'pangleNativeBanner': config.get('pangle_原生横幅', ''),
+        'adNativeBanner': config.get('topon_原生横幅', ''),
         'adBanner': config.get('topon_横幅', ''),
-        # 原脚本这里是写死的空串，没从 topon_外部插屏 取值，先保持原样
-        'adInter': '',
+        'adInter': config.get('topon_内部插屏', ''),
         'adReward': config.get('topon_内部激励', ''),
         'apiTracePwd': config.get('apiTracePwd') or DKJ_DEFAULT_API_TRACE_PWD,
         'adxAction': '%s.service' % package if package else '',
@@ -127,6 +130,61 @@ def dkj_build_json(config):
         'eventToken': config.get('eventToken', ''),
         'adjustToken': config.get('adjust', ''),
     }
+
+
+def _single_id_list(value):
+    val = (value or '').strip()
+    return [val] if val else []
+
+
+def dkj_build_aad_config(config):
+    """解析结果 → A 面广告配置（AADConfig）字典，空 ID 输出空数组 []。"""
+    return {
+        'adInter': {
+            'enabled': False,
+            'minSec': 60,
+            'maxSec': 180,
+        },
+        'adBanner': {
+            'enabled': False,
+            'count': 1,
+            'refreshSec': 30,
+            'mode': 'banner',
+            'marginDp': [-1, -1, -1, -1],
+            'toponBannerIds': _single_id_list(config.get('topon_横幅', '')),
+            'toponNativeIds': _single_id_list(config.get('topon_原生横幅', '')),
+            'pangleBannerIds': _single_id_list(config.get('pangle_横幅', '')),
+            'pangleNativeIds': _single_id_list(config.get('pangle_原生横幅', '')),
+        },
+    }
+
+
+def dkj_format_aad_config_fragment(config):
+    """输出不带最外层 {} 的 "AADConfig": { ... } JSON 片段，方便直接粘贴进配置。"""
+    cfg = dkj_build_aad_config(config)
+    inter = cfg['adInter']
+    banner = cfg['adBanner']
+    lines = [
+        '"AADConfig": {',
+        '  "adInter": {',
+        f'    "enabled": {json.dumps(inter["enabled"])},',
+        f'    "minSec": {inter["minSec"]},',
+        f'    "maxSec": {inter["maxSec"]}',
+        '  },',
+        '  "adBanner": {',
+        f'    "enabled": {json.dumps(banner["enabled"])},',
+        f'    "count": {banner["count"]},',
+        f'    "refreshSec": {banner["refreshSec"]},',
+        f'    "mode": {json.dumps(banner["mode"])},',
+        f'    "marginDp": {json.dumps(banner["marginDp"])},',
+        f'    "toponBannerIds": {json.dumps(banner["toponBannerIds"], ensure_ascii=False)},',
+        f'    "toponNativeIds": {json.dumps(banner["toponNativeIds"], ensure_ascii=False)},',
+        f'    "pangleBannerIds": {json.dumps(banner["pangleBannerIds"], ensure_ascii=False)},',
+        f'    "pangleNativeIds": {json.dumps(banner["pangleNativeIds"], ensure_ascii=False)}',
+        '  }',
+        '}',
+    ]
+    return '\n'.join(lines)
 
 
 def dkj_summary_lines(config):
@@ -165,6 +223,7 @@ def dkj_pipeline(text):
             ('最终 JSON',
              json.dumps(dkj_build_json(config), ensure_ascii=False, indent=4)),
             ('已识别字段', '\n'.join(dkj_summary_lines(config))),
+            ('A面广告配置', dkj_format_aad_config_fragment(config)),
             ('警告', '\n\n'.join('%d. %s' % (i, m)
                                  for i, m in enumerate(warnings, 1))
              if warnings else '无'),

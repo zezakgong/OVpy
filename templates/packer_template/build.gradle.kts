@@ -140,7 +140,7 @@ dependencies {
 
 
 
-        //依赖的网络请求、json解析库，必接
+    //依赖的网络请求、json解析库，必接
     implementation("com.google.code.gson:gson:2.8.6")
     implementation("com.squareup.okhttp3:okhttp:4.10.0")
     implementation("androidx.appcompat:appcompat:1.7.0")

@@ -6,7 +6,6 @@
     2. 不再 print、input，改为返回结构化结果
     3. 全部抛异常而不是 print 一下 return —— GUI 接到 warnings 即可
 """
-import json
 import os
 import re
 import shutil
@@ -231,7 +230,7 @@ def _copy_libs(project_dir):
     return dst
 
 
-def _copy_java(project_dir, package_name, privacy_url=''):
+def _copy_java(project_dir, package_name):
     src = os.path.join(TEMPLATE_DIR, TPL_JAVA)
     if not os.path.isdir(src):
         return []                       # 模板里没 Java 文件就跳过
@@ -257,17 +256,118 @@ def _copy_java(project_dir, package_name, privacy_url=''):
             text = f.read()
         # 原模板里写的是 ${applicationId}（拼错），直接按字面量替换
         text = text.replace('${applicationId}', package_name)
-        if name == 'PrivacyHelper.java' and privacy_url:
-            text, count = re.subn(
-                r'(public\s+static\s+final\s+String\s+PRIVACY_URL\s*=\s*)""(?=\s*;)',
-                lambda match: match[1] + json.dumps(privacy_url, ensure_ascii=False), text)
-            if count != 1:
-                raise ValueError('PrivacyHelper.java 模板中未找到唯一的 PRIVACY_URL 空字符串声明')
         out = os.path.join(dst_dir, name)
         with open(out, 'w', encoding='utf-8') as fh:
             fh.write(text)
         written.append(out)
     return written
+
+
+_XML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
+_ACTIVITY_BLOCK_RE = re.compile(
+    r'<!--.*?-->|<activity\b[^>]*?/>|(<activity\b)([^>]*?)(?<!/)(>)(.*?)(</activity>)',
+    re.DOTALL,
+)
+_INTENT_FILTER_RE = re.compile(
+    r'<!--.*?-->|<intent-filter\b[^>]*>(.*?)</intent-filter>',
+    re.DOTALL,
+)
+_ORIENTATION_ATTR_RE = re.compile(r'(android:screenOrientation\s*=\s*)(["\'])([^"\']*)(\2)')
+
+
+def _is_launcher_activity_body(body: str) -> bool:
+    for fm in _INTENT_FILTER_RE.finditer(body or ''):
+        if fm.group(1) is None:
+            continue
+        inner = _XML_COMMENT_RE.sub('', fm.group(1))
+        if 'android.intent.action.MAIN' in inner and 'android.intent.category.LAUNCHER' in inner:
+            return True
+    return False
+
+
+def detect_manifest_landscape(project_dir: str) -> bool:
+    """检测工程 AndroidManifest.xml 的启动 Activity 是否已设置为 landscape。"""
+    manifest_path = os.path.join(project_dir or '', ANDROID_APP_MANIFEST)
+    if not os.path.isfile(manifest_path):
+        return False
+    try:
+        with open(manifest_path, encoding='utf-8', errors='ignore') as f:
+            text = f.read()
+    except OSError:
+        return False
+    for m in _ACTIVITY_BLOCK_RE.finditer(text):
+        if m.group(1) is None:
+            continue
+        if _is_launcher_activity_body(m.group(4)):
+            om = _ORIENTATION_ATTR_RE.search(m.group(2))
+            return bool(om and om.group(3).strip().lower() == 'landscape')
+    return False
+
+
+def set_manifest_landscape(manifest_path: str) -> tuple[bool, bool, str]:
+    """给 AndroidManifest.xml 中含 MAIN/LAUNCHER intent-filter 的 activity 写入横屏属性。
+
+    返回: (found, changed, message)
+    """
+    if not manifest_path or not os.path.isfile(manifest_path):
+        return False, False, f'未找到 AndroidManifest.xml：{manifest_path}'
+
+    with open(manifest_path, encoding='utf-8') as f:
+        text = f.read()
+
+    found = False
+    changed = False
+    status_msg = ''
+
+    def _patch(match):
+        nonlocal found, changed, status_msg
+        if match.group(1) is None or found or not _is_launcher_activity_body(match.group(4)):
+            return match.group(0)
+        found = True
+        head, attrs, close_gt, body, end_tag = match.groups()
+        om = _ORIENTATION_ATTR_RE.search(attrs)
+        if om:
+            old_val = om.group(3)
+            if old_val.strip().lower() == 'landscape':
+                status_msg = '启动 Activity 已是 android:screenOrientation="landscape"，无需改动'
+                return match.group(0)
+            new_attrs = _ORIENTATION_ATTR_RE.sub(r'\1"landscape"', attrs, count=1)
+            changed = True
+            status_msg = f'启动 Activity 的 android:screenOrientation 已从 "{old_val}" 改为 "landscape"'
+            return f'{head}{new_attrs}{close_gt}{body}{end_tag}'
+
+        # 尽量沿用原 <activity> 属性缩进格式
+        indent_matches = re.findall(r'\n([ \t]+)(?=android:|tools:)', attrs)
+        if indent_matches:
+            indent = indent_matches[-1]
+            new_attrs = f'{attrs.rstrip()}\n{indent}android:screenOrientation="landscape"'
+        else:
+            new_attrs = f'{attrs} android:screenOrientation="landscape"'
+        changed = True
+        status_msg = '已为启动 Activity 添加 android:screenOrientation="landscape"'
+        return f'{head}{new_attrs}{close_gt}{body}{end_tag}'
+
+    new_text = _ACTIVITY_BLOCK_RE.sub(_patch, text)
+    if not found:
+        return False, False, 'AndroidManifest.xml 中未找到包含 MAIN / LAUNCHER intent-filter 的 <activity>'
+
+    if changed:
+        with open(manifest_path, 'w', encoding='utf-8') as fh:
+            fh.write(new_text)
+    return True, changed, status_msg
+
+
+def apply_manifest_landscape(project_dir: str) -> dict:
+    """独立给现有工程写入横屏属性（不重跑打包模板与 Gradle）。"""
+    clean = (project_dir or '').strip().strip('"').strip("'")
+    if not clean or not os.path.isdir(clean):
+        return {'ok': False, 'changed': False, 'message': f'目录不存在：{clean}'}
+    manifest_path = os.path.join(clean, ANDROID_APP_MANIFEST)
+    try:
+        found, changed, msg = set_manifest_landscape(manifest_path)
+    except Exception as exc:
+        return {'ok': False, 'changed': False, 'message': str(exc)}
+    return {'ok': found, 'changed': changed, 'message': msg, 'path': manifest_path}
 
 
 def _copy_manifest(project_dir, package_name):
@@ -410,7 +510,7 @@ from .gradle_util import run_gradle_task
 # ---------------------------------------------------------------------------
 # GUI / CLI 共用入口
 # ---------------------------------------------------------------------------
-def packer_run(project_dir, app_name=None, jks_basename=None, log=None, run_gradle=True, privacy_url=''):
+def packer_run(project_dir, app_name=None, jks_basename=None, log=None, run_gradle=True, landscape=False):
     """把模板套到工程上。
 
     project_dir:  Android 工程根目录（要有 app/build.gradle.kts）
@@ -486,7 +586,7 @@ def packer_run(project_dir, app_name=None, jks_basename=None, log=None, run_grad
     log('已复制 libs 到 %s' % libs)
 
     # 3) Java
-    java_files = _copy_java(project_dir, package_name, privacy_url)
+    java_files = _copy_java(project_dir, package_name)
     if java_files:
         out['wrote'].append((os.path.dirname(java_files[0]), 'Java/',
                              '已清空原工程类，%d 个模板 .java 写到包路径下' % len(java_files)))
@@ -497,8 +597,16 @@ def packer_run(project_dir, app_name=None, jks_basename=None, log=None, run_grad
     # 4) AndroidManifest
     manifest = _copy_manifest(project_dir, package_name)
     if manifest:
-        out['wrote'].append((manifest, 'AndroidManifest.xml',
-                             '已替换，${applicationId} → %s' % package_name))
+        manifest_summary = '已替换，${applicationId} → %s' % package_name
+        if landscape:
+            found, _changed, land_msg = set_manifest_landscape(manifest)
+            if found:
+                manifest_summary += '；%s' % land_msg
+                log(land_msg)
+            else:
+                out['warnings'].append(land_msg)
+                log('警告：%s' % land_msg)
+        out['wrote'].append((manifest, 'AndroidManifest.xml', manifest_summary))
         log('已替换 AndroidManifest.xml')
     else:
         out['warnings'].append('模板里没有 AndroidManifest.xml，跳过')
@@ -597,21 +705,35 @@ def packer_run(project_dir, app_name=None, jks_basename=None, log=None, run_grad
 # ---------------------------------------------------------------------------
 # 给 GUI 的 pipeline 包装
 # ---------------------------------------------------------------------------
-def packer_pipeline(text, _template_text='', progress_cb=None):
-    """GUI pipeline：text = 工程根目录。"""
-    privacy_url = ''
-    if (text or '').startswith('工程目录：'):
-        text, _, privacy_url = text[len('工程目录：'):].partition('\n隐私协议：')
-    project_dir = (text or '').strip().strip('"').strip("'")
-    if not project_dir:
+def packer_pipeline(text, _template_text='', progress_cb=None, landscape=False):
+    """GUI / CLI pipeline：text = 游戏名称或工程根目录。"""
+    raw_input = (text or '').strip().strip('"').strip("'")
+    if not raw_input:
         return {
             'panes': [('说明', _HELP), ('警告', '工程目录是空的')],
-            'warnings': ['工程目录是空的 —— 把 Android 工程根目录粘到输入框'],
+            'warnings': ['工程目录是空的 —— 输入游戏名称或 Android 工程根目录'],
             'package': '',
             'target_dir': '',
             'alert': '',
             'notice': '',
         }
+
+    if os.path.isdir(raw_input):
+        project_dir = os.path.normpath(raw_input)
+    else:
+        from .version_bump import resolve_project_dir
+        try:
+            resolved_path, _matched = resolve_project_dir(raw_input)
+            project_dir = os.path.normpath(str(resolved_path))
+        except Exception as exc:
+            return {
+                'panes': [('说明', _HELP), ('错误', str(exc))],
+                'warnings': [str(exc)],
+                'package': '',
+                'target_dir': '',
+                'alert': '',
+                'notice': '',
+            }
 
     def _log(msg):
         if progress_cb:
@@ -631,7 +753,7 @@ def packer_pipeline(text, _template_text='', progress_cb=None):
                 progress_cb(100, 100, msg)
 
     try:
-        result = packer_run(project_dir, log=_log, privacy_url=privacy_url.strip())
+        result = packer_run(project_dir, log=_log, landscape=bool(landscape))
     except Exception as exc:
         return {
             'panes': [('说明', _HELP), ('错误', str(exc))],
@@ -734,3 +856,109 @@ def _format_result(r):
             lines.append('提示   : 详情可切换至「Gradle 日志」页签查看')
         lines.append('')
     return '\n'.join(lines)
+
+
+DEFAULT_PACKER_COMMIT_MSG = '打包模板'
+
+
+def commit_packer_git(project_dir, commit_message=DEFAULT_PACKER_COMMIT_MSG, push=True):
+    """在已有的 Git 仓库中执行本地提交：git add -A && git commit -m <msg>，并可选推送远程。
+
+    不自动执行 git init；工作区无改动时跳过 commit（开启 push 时仍会尝试推送）。
+    推送失败或无 remote 时保留已完成的本地提交，并通过 warning 字段提示。
+    """
+    from pathlib import Path
+    from .version_bump import get_git_root, run_git
+
+    clean = (project_dir or '').strip().strip('"').strip("'")
+    if not clean or not os.path.isdir(clean):
+        return {'ok': False, 'error': f'目录不存在：{clean}'}
+
+    msg = (commit_message or DEFAULT_PACKER_COMMIT_MSG).strip() or DEFAULT_PACKER_COMMIT_MSG
+    try:
+        repo_root = get_git_root(Path(clean))
+    except FileNotFoundError:
+        return {'ok': False, 'error': '未检测到 git 命令，请确认 Git 已安装并加入 PATH'}
+    except Exception:
+        return {'ok': False, 'error': '当前目录不是 Git 仓库'}
+
+    try:
+        is_exact_repo_root = os.path.samefile(str(repo_root), clean)
+    except OSError:
+        is_exact_repo_root = os.path.normcase(os.path.normpath(str(repo_root))) == os.path.normcase(os.path.normpath(clean))
+    if not is_exact_repo_root:
+        return {
+            'ok': False,
+            'error': f'当前目录不是独立的 Git 仓库（检测到上层仓库：{repo_root}），已中止以避免误提交其他工程',
+        }
+
+    no_changes = False
+    commit_hash = ''
+    try:
+        status_out = run_git(repo_root, 'status', '--porcelain').stdout.strip()
+        if not status_out:
+            no_changes = True
+        else:
+            run_git(repo_root, 'add', '-A')
+            run_git(repo_root, 'commit', '-m', msg)
+            commit_hash = run_git(repo_root, 'rev-parse', '--short', 'HEAD').stdout.strip()
+    except Exception as exc:
+        return {'ok': False, 'error': str(exc)}
+
+    pushed = False
+    warning = ''
+    if push:
+        remotes = []
+        try:
+            remotes = [r.strip() for r in run_git(repo_root, 'remote').stdout.splitlines() if r.strip()]
+        except Exception:
+            remotes = []
+
+        if not remotes:
+            warning = '未检测到 Git 远程仓库，已完成本地提交，跳过推送' if not no_changes else '未检测到 Git 远程仓库，且当前无需要提交的改动'
+        else:
+            target_remote = 'origin' if 'origin' in remotes else remotes[0]
+            try:
+                has_upstream = True
+                try:
+                    run_git(repo_root, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
+                except Exception:
+                    has_upstream = False
+
+                if has_upstream:
+                    run_git(repo_root, 'push')
+                else:
+                    branch = 'master'
+                    try:
+                        b = run_git(repo_root, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip()
+                        if b and b != 'HEAD':
+                            branch = b
+                    except Exception:
+                        pass
+                    run_git(repo_root, 'push', '-u', target_remote, branch)
+                pushed = True
+            except Exception as exc:
+                prefix = '本地已提交，但推送远程失败' if not no_changes else '当前无新改动，推送远程失败'
+                warning = f'{prefix}：{exc}'
+
+    if no_changes and not pushed and not warning:
+        message = '当前无需要提交的改动'
+    elif no_changes and pushed:
+        message = '当前无新改动，已推送到远程仓库'
+    elif warning:
+        message = warning if no_changes else f'本地已提交：{commit_hash} ({msg}) · {warning}'
+    elif pushed:
+        message = f'已提交并推送远程：{commit_hash} ({msg})'
+    else:
+        message = f'已提交本地 Git：{commit_hash} ({msg})'
+
+    return {
+        'ok': True,
+        'no_changes': no_changes,
+        'pushed': pushed,
+        'warning': warning,
+        'commit_hash': commit_hash,
+        'commit_message': msg,
+        'repo_root': str(repo_root),
+        'message': message,
+    }

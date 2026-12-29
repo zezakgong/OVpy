@@ -72,11 +72,11 @@ GAME_TEMPLATE_DIR = r"G:\User\overseasOV\Game-Templete-11"
 # 游戏中文资源压缩包目录（创建白包工程解压 game 目录用，可在界面中修改或切换日期）
 GAME_ASSET_DIR = r"\\192.168.3.104\ydwxgames\7、小游戏制作\MiniWeb\英化"
 
-# 未填写中文名时，按项目名称定位 H5 工程资源。
-H5_PROJECT_ROOT = r"\\192.168.3.104\ydwxapks\H5工程"
+# H5 工程根目录（双目录回退：GAME_ASSET_DIR 未命中时按项目名匹配子工程 app/src/main/assets/game）
+H5_PROJECT_ROOT_DIR = r"\\192.168.3.104\ydwxapks\H5工程"
 
-# 游戏图标根目录：在项目同名子文件夹中读取 Icon.png 或 Icon.jpg。
-GAME_ICON_DIR = r"\\192.168.3.104\ydwxgames\4、海外应用业务\#OV海外\上架素材"
+# 游戏图标素材根目录（按项目名称子目录查找 Icon.jpg / Icon.png，可在界面中修改）
+GAME_ICON_ROOT_DIR = r"\\192.168.3.104\ydwxgames\4、海外应用业务\#OV海外\上架素材"
 
 # Adsurge 广告配置 csv 目录：按包名找同名文件 <包名>.csv
 AD_CSV_DIR = r"G:\User\overseasOV\AdsurgeAd"
@@ -118,10 +118,10 @@ PRIVATE_MAVEN_PORT = 8081
 # ---------------------------------------------------------------------------
 
 # JKS 签名文件目录：仓库根下的 jks/，新生成的白包签名会备份到这里
-JKS_DIR = os.path.join(PROJECT_ROOT, "jks")
+JKS_DIR = os.path.join(GAME_ROOT_DIR, "..", "jks")
 
 # Cordova 桥接文件目录：仓库根下的 cordovaJS/，含 cordova.js 和 JSJava.js
-CORDOVA_DIR = os.path.join(PROJECT_ROOT, "cordovaJS")
+CORDOVA_DIR = os.path.join(GAME_ROOT_DIR, "..", "cordovaJS")
 
 # 打包机工程模板目录：app_tools/templates/packer_template/
 PACKER_TEMPLATE_DIR = os.path.join(APP_TOOLS_DIR, "templates", "packer_template")

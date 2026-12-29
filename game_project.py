@@ -13,7 +13,6 @@
 """
 
 import os
-import json
 import re
 import shutil
 import string
@@ -26,9 +25,9 @@ import zipfile
 
 from . import build_env
 from .gradle_util import run_gradle_task
+from .image_util import get_lanczos_resample, open_normalized_image
 from .paths_config import (
     ANDROID_APP_ASSETS_GAME_DIR,
-    H5_PROJECT_ROOT,
     ANDROID_APP_BUILD_GRADLE_KTS,
     ANDROID_APP_DIR,
     ANDROID_APP_JAVA_DIR,
@@ -47,6 +46,16 @@ try:
     from .paths_config import GAME_ASSET_DIR
 except ImportError:
     GAME_ASSET_DIR = r"G:\GameAsset\2026-11-16"
+
+try:
+    from .paths_config import H5_PROJECT_ROOT_DIR
+except ImportError:
+    H5_PROJECT_ROOT_DIR = r"\\192.168.3.104\ydwxapks\H5工程"
+
+try:
+    from .paths_config import GAME_ICON_ROOT_DIR
+except ImportError:
+    GAME_ICON_ROOT_DIR = r"\\192.168.3.104\ydwxgames\4、海外应用业务\#OV海外\上架素材"
 
 try:
     from .paths_config import INDEX_HTML_FILE
@@ -70,6 +79,11 @@ DEFAULT_OUTPUT_PATH = GAME_ROOT_DIR
 DEFAULT_JKS_BACKUP_DIR = JKS_DIR
 DEFAULT_CORDOVA_DIR = CORDOVA_DIR
 DEFAULT_GAME_ASSET_DIR = GAME_ASSET_DIR
+DEFAULT_H5_PROJECT_ROOT_DIR = H5_PROJECT_ROOT_DIR
+DEFAULT_GAME_ICON_ROOT_DIR = GAME_ICON_ROOT_DIR
+DEFAULT_GIT_REMOTE_BASE = "https://gitlab.leaping.games/ydwxoverseas/"
+DEFAULT_GIT_BRANCH = "master"
+DEFAULT_GIT_COMMIT_MSG = "白包工程"
 
 OLD_PACKAGE = "com.guyu.sudoku.logic.quest"
 OLD_PACKAGE_PATH = os.path.join("com", "guyu", "sudoku", "logic", "quest")
@@ -83,34 +97,43 @@ _INVALID_PROJECT_CHARS = re.compile(r'[&<>:"/\\|?*]')
 
 
 def make_writable(path: str):
-    """确保文件或目录具有写权限（解除 Windows 只读属性）。"""
-    if not path or not os.path.exists(path):
+    """确保文件或目录具有写权限（仅在缺少写位时调用 chmod，避免无谓系统调用）。"""
+    if not path:
         return
     try:
         import stat
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
-    except Exception:
+        st = os.stat(path)
+        if not (st.st_mode & stat.S_IWRITE):
+            os.chmod(path, st.st_mode | stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
         pass
 
 
 def ensure_tree_writable(dir_path: str):
-    """递归确保目录及其下所有文件、子目录均可写（清除只读属性）。"""
+    """递归确保目录及其下所有文件、子目录均可写（os.scandir + 仅修改只读项）。"""
     if not dir_path or not os.path.isdir(dir_path):
         return
     import stat
-    for root, dirs, files in os.walk(dir_path):
-        for f in files:
-            fp = os.path.join(root, f)
-            try:
-                os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)
-            except Exception:
-                pass
-        for d in dirs:
-            dp = os.path.join(root, d)
-            try:
-                os.chmod(dp, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
-            except Exception:
-                pass
+
+    stack = [dir_path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                        if entry.is_dir(follow_symlinks=False):
+                            if not (st.st_mode & stat.S_IWRITE):
+                                os.chmod(entry.path, st.st_mode | stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+                            stack.append(entry.path)
+                        else:
+                            if not (st.st_mode & stat.S_IWRITE):
+                                os.chmod(entry.path, st.st_mode | stat.S_IWRITE | stat.S_IREAD)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
 
 def safe_copy_file(src: str, dst: str):
@@ -182,18 +205,19 @@ def escape_android_string(text):
     out = out.replace("'", "\\'")
     return out
 
-
 def write_app_name(path, name):
+    """更新 app_name 并按 Android 字符串和 XML 规则转义。"""
     with open(path, encoding="utf-8", newline="") as source:
         content = source.read()
     pattern = r"""(<string\s+[^>]*?\bname\s*=\s*["']app_name["'][^>]*>).*?(</string\s*>)"""
-    updated, count = re.subn(pattern, lambda m: m[1] + escape_android_string(name) + m[2],
+    updated, count = re.subn(pattern, lambda match: match[1] + escape_android_string(name) + match[2],
                              content, flags=re.DOTALL)
     if count != 1:
         raise ValueError(f"{path} 中应有一个 app_name 字符串，实际找到 {count} 个")
     make_writable(path)
     with open(path, "w", encoding="utf-8", newline="") as target:
         target.write(updated)
+
 
 # Android 官方标准各档位 Mipmap 分辨率
 ANDROID_ICON_DENSITIES = {
@@ -209,7 +233,7 @@ HELP_TEXT = """【使用说明】
 1. 在上方输入框输入：
    - 项目名称：例如 Sudoku Master 或 贪吃蛇大作战
    - 游戏包名：例如 com.example.sudoku
-   - 游戏图标（可选）：选择根目录，读取项目同名文件夹中的 Icon.png 或 Icon.jpg
+   - 游戏图标（可选）：拖拽图片或选择图标路径
 2. 点击「创建工程」或按 Ctrl+Enter，后台自动执行：
    - 拷贝模板工程至目标目录 ({output_root}\\<项目名>)
    - 随机生成 3-5 位首字母大写的类名前缀 (写入 build.gradle.kts 的 classPrefixName)
@@ -263,22 +287,87 @@ def open_directory(path):
         return False
 
 
-def find_game_icon(icon_dir, game_name):
-    """先查项目同名目录，再查用下划线代替空格的目录。"""
-    root = (icon_dir or "").strip().strip('"').strip("'")
-    if os.path.isfile(root) and root.lower().endswith(('.png', '.jpg', '.jpeg', '.webp')):
-        return root
-    name = (game_name or "").strip()
-    if not root or not name or name in (".", "..") or "/" in name or "\\" in name:
+_SEP_NORM_RE = re.compile(r'[\s_\-:：]+')
+_ALNUM_ONLY_RE = re.compile(r'[^a-z0-9\u4e00-\u9fff]+')
+_AD_BRIDGE_JS_FILE = 'cordova-ad-bridge.js'
+_AD_PLUGIN_LITERAL_RE = re.compile(r'(["\'])[A-Za-z0-9_]*AdPlugin(\1)')
+
+
+def _normalize_sep_key(name: str) -> str:
+    return _SEP_NORM_RE.sub('_', (name or '').strip().lower()).strip('_')
+
+
+def _normalize_alnum_key(name: str) -> str:
+    return _ALNUM_ONLY_RE.sub('', (name or '').strip().lower())
+
+
+def _find_matching_subdir(root_dir: str, name: str):
+    """在 root_dir 下按游戏名查找匹配的子目录（精确 → 忽略大小写 → 空格/下划线/横线归一化 → 纯字母数字）。"""
+    clean_name = (name or '').strip()
+    clean_root = (root_dir or '').strip().strip('"').strip("'")
+    if not clean_name or not clean_root:
         return None
-    folder_names = [name]
-    if " " in name:
-        folder_names.append(name.replace(" ", "_"))
-    for folder_name in folder_names:
-        for filename in ("Icon.png", "Icon.jpg"):
-            candidate = os.path.join(root, folder_name, filename)
-            if os.path.isfile(candidate):
-                return candidate
+    try:
+        if not os.path.isdir(clean_root):
+            return None
+        exact = os.path.join(clean_root, clean_name)
+        if os.path.isdir(exact):
+            return os.path.normpath(exact)
+
+        name_lower = clean_name.lower()
+        name_sep = _normalize_sep_key(clean_name)
+        name_alnum = _normalize_alnum_key(clean_name)
+
+        ci_hit = None
+        sep_hit = None
+        alnum_hit = None
+
+        with os.scandir(clean_root) as it:
+            for entry in it:
+                try:
+                    if not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                ename = entry.name
+                elower = ename.lower()
+                if ci_hit is None and elower == name_lower:
+                    ci_hit = entry.path
+                    break
+                if sep_hit is None and name_sep and _normalize_sep_key(ename) == name_sep:
+                    sep_hit = entry.path
+                if alnum_hit is None and name_alnum and _normalize_alnum_key(ename) == name_alnum:
+                    alnum_hit = entry.path
+
+        hit = ci_hit or sep_hit or alnum_hit
+        return os.path.normpath(hit) if hit else None
+    except OSError:
+        return None
+
+
+def find_project_icon_file(game_name, icon_root_dir=DEFAULT_GAME_ICON_ROOT_DIR):
+    """根据项目名称在图标素材根目录下查找对应的 Icon.jpg / Icon.png 文件。
+
+    查找路径：<icon_root_dir>/<game_name>/(Icon.png | Icon.jpg | icon.png | icon.jpg | ...)
+    支持精确匹配，未命中时自动回退忽略大小写与空格/下划线/横线归一化（如 Heroes_Tower ↔ Heroes Tower）。
+    返回命中的完整文件路径，未找到或目录不可达时返回 None。
+    """
+    clean_name = (game_name or "").strip()
+    root_dir = (icon_root_dir or "").strip().strip('"').strip("'")
+    if not clean_name or not root_dir:
+        return None
+
+    project_dir = _find_matching_subdir(root_dir, clean_name)
+    if not project_dir:
+        return None
+    try:
+        for fname in ('Icon.png', 'Icon.jpg', 'icon.png', 'icon.jpg',
+                      'Icon.jpeg', 'icon.jpeg', 'Icon.webp', 'icon.webp'):
+            cand = os.path.join(project_dir, fname)
+            if os.path.isfile(cand):
+                return os.path.normpath(cand)
+    except OSError:
+        return None
     return None
 
 
@@ -296,27 +385,23 @@ def generate_and_replace_icons(source_icon_path, target_res_dir, icon_name='icon
     if not source_icon_path or not os.path.exists(source_icon_path):
         raise FileNotFoundError(f"指定的图标文件不存在: {source_icon_path}")
 
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QImage
-
-    src_img = QImage(source_icon_path)
-    if src_img.isNull():
-        raise ValueError(f"无法读取图片或图片格式不受支持: {source_icon_path}")
-
-    w, h = src_img.width(), src_img.height()
+    src_img, image_mod = open_normalized_image(source_icon_path)
+    w, h = src_img.size
     logs = [f"  [√] 成功读取原图标: {w}x{h} ({os.path.basename(source_icon_path)})"]
 
-    for folder, (target_w, target_h) in ANDROID_ICON_DENSITIES.items():
-        folder_path = os.path.join(target_res_dir, folder)
-        os.makedirs(folder_path, exist_ok=True)
-        dest_file = os.path.join(folder_path, icon_name)
-        make_writable(dest_file)
+    resample = get_lanczos_resample(image_mod)
+    try:
+        for folder, (target_w, target_h) in ANDROID_ICON_DENSITIES.items():
+            folder_path = os.path.join(target_res_dir, folder)
+            os.makedirs(folder_path, exist_ok=True)
+            dest_file = os.path.join(folder_path, icon_name)
+            make_writable(dest_file)
 
-        scaled_img = src_img.scaled(target_w, target_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-        success = scaled_img.save(dest_file, "PNG")
-        if not success:
-            raise OSError(f"保存图标失败: {dest_file}")
-        logs.append(f"  [√] 生成 {folder}/{icon_name} ({target_w}x{target_h})")
+            scaled_img = src_img.resize((target_w, target_h), resample=resample)
+            scaled_img.save(dest_file, format="PNG")
+            logs.append(f"  [√] 生成 {folder}/{icon_name} ({target_w}x{target_h})")
+    finally:
+        src_img.close()
 
     return logs
 
@@ -341,8 +426,6 @@ def parse_game_project_input(text):
             'game_cn_name': str(text.get('game_cn_name') or text.get('cn_name') or text.get('game_chinese') or text.get('chinese_name') or '').strip(),
             'game_asset_dir': str(text.get('game_asset_dir') or text.get('asset_dir') or text.get('game_asset_path') or '').strip(),
             'game_icon': str(text.get('game_icon') or text.get('icon') or '').strip(),
-            'app_id': str(text.get('app_id') or '').strip(),
-            'app_key': str(text.get('app_key') or '').strip(),
         }
 
     game_name = ""
@@ -350,22 +433,12 @@ def parse_game_project_input(text):
     game_cn_name = ""
     game_asset_dir = ""
     game_icon = ""
-    app_id = ""
-    app_key = ""
 
     lines = [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith('#')]
 
     pkg_pattern = re.compile(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$')
 
     for line in lines:
-        m_app_id = re.match(r'^(?:应用ID|app_id)\s*[:：=]\s*(.*)$', line, re.IGNORECASE)
-        if m_app_id:
-            app_id = m_app_id.group(1).strip()
-            continue
-        m_app_key = re.match(r'^(?:App Key|app_key)\s*[:：=]\s*(.*)$', line, re.IGNORECASE)
-        if m_app_key:
-            app_key = m_app_key.group(1).strip()
-            continue
         m_name = re.match(r'^(?:项目名称|游戏名称|工程名称|name|game_name|project_name)\s*[:：=]\s*(.+)$', line, re.IGNORECASE)
         if m_name:
             game_name = m_name.group(1).strip()
@@ -376,17 +449,21 @@ def parse_game_project_input(text):
             game_package = m_pkg.group(1).strip()
             continue
 
-        m_cn = re.match(r'^(?:游戏中文名称|游戏中文名|游戏中文|中文名|中文名称|cn_name|game_cn_name)\s*[:：=]\s*(.*)$', line, re.IGNORECASE)
+        m_cn = re.match(r'^(?:游戏中文名称|游戏中文名|游戏中文|中文名|中文名称|cn_name|game_cn_name)\s*[:：=]\s*(.+)$', line, re.IGNORECASE)
         if m_cn:
             game_cn_name = m_cn.group(1).strip()
             continue
 
-        m_asset = re.match(r'^(?:游戏资源目录|资源目录|资源路径|game_asset_dir|asset_dir)\s*[:：=]\s*(.*)$', line, re.IGNORECASE)
+        m_asset = re.match(r'^(?:游戏资源目录|资源目录|资源路径|game_asset_dir|asset_dir)\s*[:：=]\s*(.+)$', line, re.IGNORECASE)
         if m_asset:
             game_asset_dir = m_asset.group(1).strip()
             continue
 
-        m_icon = re.match(r'^(?:游戏图标|图标路径|应用图标|图标|icon|game_icon)\s*[:：=]\s*(.*)$', line, re.IGNORECASE)
+        m_icon_dir = re.match(r'^(?:图标素材目录|图标根目录|图标目录|game_icon_dir|icon_root_dir)\s*[:：=]\s*(.+)$', line, re.IGNORECASE)
+        if m_icon_dir:
+            continue
+
+        m_icon = re.match(r'^(?:游戏图标|图标路径|应用图标|图标|icon|game_icon)\s*[:：=]\s*(.+)$', line, re.IGNORECASE)
         if m_icon:
             game_icon = m_icon.group(1).strip()
             continue
@@ -415,59 +492,7 @@ def parse_game_project_input(text):
         'game_cn_name': game_cn_name,
         'game_asset_dir': game_asset_dir,
         'game_icon': game_icon,
-        'app_id': app_id,
-        'app_key': app_key,
     }
-
-
-
-def update_ad_sdk_config(java_files, app_id, app_key, class_prefix=None):
-    """按 Java 字段和调用位置更新广告配置，兼容不同包目录。"""
-    string_literal = r'"(?:\\.|[^"\\])*"'
-    placement_pattern = re.compile(r'(\bPLACEMENT_ID\s*=\s*)' + string_literal)
-    init_pattern = re.compile(
-        r'(\b(?:ATSDK|TUSDK)\s*\.\s*init\s*\(\s*this\s*,\s*)'
-        + string_literal + r'(\s*,\s*)' + string_literal)
-    reward_filename = f"{class_prefix}ReeardAd.java" if class_prefix is not None else None
-    app_filename = f"{class_prefix}MyApp.java" if class_prefix is not None else None
-    updates = []
-    placement_count = 0
-    init_count = 0
-    for path in java_files:
-        filename = os.path.basename(path)
-        if class_prefix is not None:
-            if filename not in (reward_filename, app_filename):
-                continue
-        elif not filename.endswith(('ReeardAd.java', 'MyApp.java')):
-            continue
-        with open(path, 'r', encoding='utf-8', newline='') as source:
-            content = source.read()
-        if filename.endswith('ReeardAd.java'):
-            content, count = placement_pattern.subn(
-                lambda match: match.group(1) + json.dumps(app_id, ensure_ascii=False), content)
-            placement_count += count
-        else:
-            content, count = init_pattern.subn(
-                lambda match: match.group(1) + json.dumps(app_id, ensure_ascii=False)
-                + match.group(2) + json.dumps(app_key, ensure_ascii=False), content)
-            init_count += count
-        updates.append((path, content))
-    if placement_count != 1:
-        raise ValueError(f"广告配置定位失败：{reward_filename or '*ReeardAd.java'} 中匹配到 "
-                         f"{placement_count} 处 PLACEMENT_ID 赋值，应为 1 处")
-    if init_count != 1:
-        raise ValueError(f"广告配置定位失败：{app_filename or '*MyApp.java'} 中匹配到 "
-                         f"{init_count} 处 ATSDK.init 或 TUSDK.init(this, 应用ID, App Key)，应为 1 处")
-    replacement_logs = []
-    for path, content in updates:
-        make_writable(path)
-        with open(path, 'w', encoding='utf-8', newline='') as target:
-            target.write(content)
-        if os.path.basename(path).endswith('ReeardAd.java'):
-            replacement_logs.append(f"  [√] {path}：PLACEMENT_ID 已替换为应用ID {app_id}")
-        else:
-            replacement_logs.append(f"  [√] {path}：SDK 初始化的应用ID已替换为 {app_id}，App Key 已替换为 {app_key}")
-    return replacement_logs
 
 
 def replace_in_file(file_path, old_str, new_str):
@@ -695,56 +720,119 @@ def extract_archive(archive_path, dest_dir):
         return False, f"调用解压工具异常: {exc}"
 
 
-def extract_and_inject_game_assets(target_path, game_cn_name, asset_dir=None,
-                                   cordova_dir=DEFAULT_CORDOVA_DIR, log=None):
-    """把游戏中文对应的压缩包解压到工程的 assets/game 目录，并注入 cordova.js 及激励接管代码。"""
+def _find_archive_in_dir(target_dir: str, name: str):
+    """在 target_dir 内查找匹配 name 的 .zip / .rar / .7z 压缩包（不区分大小写）。"""
+    base = os.path.splitext((name or '').strip())[0]
+    if not base or not target_dir or not os.path.isdir(target_dir):
+        return None
+    for ext in ('.zip', '.rar', '.7z'):
+        cand = os.path.join(target_dir, f"{base}{ext}")
+        if os.path.isfile(cand):
+            return os.path.normpath(cand)
+    try:
+        targets = {f"{base.lower()}{e}" for e in ('.zip', '.rar', '.7z')}
+        for entry in os.listdir(target_dir):
+            if entry.lower() in targets:
+                full = os.path.join(target_dir, entry)
+                if os.path.isfile(full):
+                    return os.path.normpath(full)
+    except OSError:
+        return None
+    return None
+
+
+def _pick_subdir_assets_dir(matched_dir: str) -> str:
+    """若命中目录为 Android H5 工程，优先返回其 app/src/main/assets/game 目录。"""
+    nested = os.path.join(matched_dir, ANDROID_APP_ASSETS_GAME_DIR)
+    if os.path.isdir(nested):
+        return os.path.normpath(nested)
+    return os.path.normpath(matched_dir)
+
+
+def _resolve_game_asset_source(primary_dir: str, game_cn_name: str = '',
+                               game_name: str = '', fallback_dir: str = ''):
+    """按优先级解析游戏资源来源（压缩包或目录）。
+
+    1. 主目录（primary_dir）：先按 game_cn_name 查，未填或未命中再按 game_name 查；
+    2. 回退目录（fallback_dir，如 H5工程）：按 game_name（及可选 game_cn_name）查，
+       目录匹配支持空格/下划线/横线归一化（如 Heroes Tower -> Heroes_Tower），
+       命中 Android H5 工程时自动定位到 app/src/main/assets/game。
+
+    返回: (archive_path, existing_dir, root_used)
+    """
+    cn = (game_cn_name or '').strip()
+    gn = (game_name or '').strip()
+    roots = []
+    if primary_dir and primary_dir.strip():
+        roots.append((primary_dir.strip(), [k for k in (cn, gn) if k]))
+    fb = (fallback_dir or '').strip()
+    if fb and (not primary_dir or os.path.normcase(os.path.normpath(fb)) != os.path.normcase(os.path.normpath(primary_dir.strip()))):
+        roots.append((fb, [k for k in (gn, cn) if k]))
+
+    for root, keys in roots:
+        if not os.path.exists(root):
+            continue
+        seen = set()
+        for key in keys:
+            kl = key.lower()
+            if kl in seen:
+                continue
+            seen.add(kl)
+            arch = _find_archive_in_dir(root, key)
+            if arch:
+                return arch, None, root
+            sub = _find_matching_subdir(root, key)
+            if sub:
+                return None, _pick_subdir_assets_dir(sub), root
+    return None, None, ''
+
+
+def extract_and_inject_game_assets(target_path, game_cn_name='', asset_dir=None,
+                                   cordova_dir=DEFAULT_CORDOVA_DIR, log=None,
+                                   game_name='', fallback_asset_dir=None):
+    """把游戏资源（压缩包或 H5 工程 assets/game）放入白包工程并完成广告插件适配。
+
+    - 主目录（asset_dir）未命中时，若指定了 fallback_asset_dir（如 H5工程），自动回退查找；
+    - 源 assets/game 已含 cordova.js 时直接保留，不再覆盖；
+    - 源 assets/game 已含 cordova-ad-bridge.js 时保留源 index.html（不注入 window.platform），
+      仅将其中的 'AdPlugin' 替换为当前工程随机生成的 <Prefix>AdPlugin；
+    - 否则沿用原有的 cordova.js 拷贝与 window.platform 注入逻辑。
+    """
     def _log(msg):
         if log:
             log(msg)
 
-    if not game_cn_name or not game_cn_name.strip():
-        _log("未指定游戏中文名称，跳过资源解压与代码注入")
+    clean_cn = (game_cn_name or '').strip()
+    clean_name = (game_name or '').strip()
+    if not clean_cn and not clean_name:
+        _log("未指定游戏中文名称或项目名称，跳过资源解压与代码注入")
         return {'success': True, 'skipped': True, 'reason': '未提供游戏中文名称'}
 
-    clean_cn = game_cn_name.strip()
     target_asset_dir = asset_dir.strip() if asset_dir and asset_dir.strip() else DEFAULT_GAME_ASSET_DIR
+    fb_dir = (fallback_asset_dir or '').strip() if fallback_asset_dir is not None else ''
 
-    if not os.path.exists(target_asset_dir):
+    primary_exists = os.path.exists(target_asset_dir)
+    fallback_exists = bool(fb_dir and os.path.exists(fb_dir))
+    if not primary_exists and not fallback_exists:
         _log(f"资源目录不存在: {target_asset_dir}，跳过解压")
         return {'success': True, 'skipped': True, 'reason': f'资源目录不存在: {target_asset_dir}'}
 
-    # 1. 查找匹配的压缩包或目录
-    cn_base = os.path.splitext(clean_cn)[0]
-    archive_path = None
-
-    # 直接匹配扩展名
-    for ext in ['.zip', '.rar', '.7z']:
-        candidate = os.path.join(target_asset_dir, f"{cn_base}{ext}")
-        if os.path.isfile(candidate):
-            archive_path = candidate
-            break
-
-    # 若未找到，在目录内不区分大小写匹配
-    if not archive_path and os.path.isdir(target_asset_dir):
-        try:
-            files_in_dir = os.listdir(target_asset_dir)
-            target_names = [f"{cn_base.lower()}{e}" for e in ['.zip', '.rar', '.7z']]
-            for f in files_in_dir:
-                if f.lower() in target_names and os.path.isfile(os.path.join(target_asset_dir, f)):
-                    archive_path = os.path.join(target_asset_dir, f)
-                    break
-        except Exception as exc:
-            _log(f"扫描资源目录异常: {exc}")
-
-    # 检查是否有未压缩的同名目录直接可用
-    existing_dir = None
-    dir_candidate = os.path.join(target_asset_dir, cn_base)
-    if os.path.isdir(dir_candidate):
-        existing_dir = dir_candidate
+    # 1. 查找匹配的压缩包或目录（含 H5工程 回退与命名归一化）
+    archive_path, existing_dir, matched_root = _resolve_game_asset_source(
+        target_asset_dir,
+        game_cn_name=clean_cn,
+        game_name=clean_name,
+        fallback_dir=fb_dir,
+    )
 
     if not archive_path and not existing_dir:
-        _log(f"未在资源目录 {target_asset_dir} 找到 {cn_base} 的压缩包 (.zip/.rar/.7z)，跳过资源解压")
+        label = clean_cn or clean_name
+        searched = target_asset_dir + (f" / {fb_dir}" if fb_dir else "")
+        _log(f"未在资源目录 {searched} 找到 {label} 的压缩包或 H5 工程，跳过资源拷贝")
         return {'success': True, 'skipped': True, 'reason': '未找到匹配的压缩包'}
+
+    if fb_dir and matched_root and os.path.normcase(os.path.normpath(matched_root)) == os.path.normcase(os.path.normpath(fb_dir)):
+        _log(f"已回退匹配 H5 工程资源: {archive_path or existing_dir}")
 
     # 2. 解压或定位游戏内容
     target_assets_game = os.path.join(target_path, ANDROID_APP_ASSETS_GAME_DIR)
@@ -762,104 +850,96 @@ def extract_and_inject_game_assets(target_path, game_cn_name, asset_dir=None,
 
             # 在解压后的目录中寻找 index.html
             for root, _, files in os.walk(tmp_extract_dir):
-                if "index.html" in files:
+                if INDEX_HTML_FILE in files:
                     game_src_dir = root
                     break
         elif existing_dir:
-            # 在现有目录中寻找 index.html
-            for root, _, files in os.walk(existing_dir):
-                if "index.html" in files:
-                    game_src_dir = root
-                    break
+            if os.path.isfile(os.path.join(existing_dir, INDEX_HTML_FILE)):
+                game_src_dir = existing_dir
+            else:
+                for root, _, files in os.walk(existing_dir):
+                    if INDEX_HTML_FILE in files:
+                        game_src_dir = root
+                        break
 
         if not game_src_dir:
-            _log("解压完成但在资源包中未找到 index.html，跳过资源拷贝与注入")
+            _log("在资源中未找到 index.html，跳过资源拷贝与注入")
             return {'success': False, 'error': '未找到 index.html'}
 
-        _copy_game_resources(game_src_dir, target_assets_game, cordova_dir, _log)
-        result = _inject_game_platform(target_assets_game, target_path, _log)
-        if result.get('success'):
-            result['archive_path'] = archive_path or existing_dir
-        return result
+        # 3. 拷贝游戏资源文件到 target_assets_game
+        _log(f"正在拷贝游戏资源 ({game_src_dir}) -> {target_assets_game}...")
+        copied_files = 0
+        for item in os.listdir(game_src_dir):
+            s = os.path.join(game_src_dir, item)
+            d = os.path.join(target_assets_game, item)
+            if os.path.isdir(s):
+                if os.path.exists(d):
+                    safe_rmtree(d)
+                shutil.copytree(s, d)
+                ensure_tree_writable(d)
+            else:
+                safe_copy_file(s, d)
+            copied_files += 1
+        _log(f"  [√] 已将游戏资源 ({copied_files} 项) 拷贝至 assets/game/")
 
-
-def h5_game_resource_dir(game_name):
-    folder = "_".join(game_name.split())
-    if not folder or folder in (".", "..") or os.path.basename(folder) != folder or ":" in folder:
-        return ""
-    return os.path.join(H5_PROJECT_ROOT, folder, ANDROID_APP_ASSETS_GAME_DIR)
-
-
-def import_h5_game_resources(target_path, game_name, cordova_dir, log):
-    source = h5_game_resource_dir(game_name)
-    if not source:
-        return {"success": False, "error": f"无法按项目名称定位 H5 工程：{game_name}"}
-    log(f"查找 H5 游戏资源：{source}")
-    if not os.path.isfile(os.path.join(source, INDEX_HTML_FILE)):
-        message = f"未找到或无法访问 {os.path.join(source, INDEX_HTML_FILE)}，沿用模板资源"
-        log(message)
-        return {"success": False, "error": message}
-    target = os.path.join(target_path, ANDROID_APP_ASSETS_GAME_DIR)
-    bridges = [os.path.relpath(os.path.join(folder, filename), source)
-               for folder, _, files in os.walk(source) for filename in files
-               if filename == "cordova-ad-bridge.js"]
-    if len(bridges) != 1:
-        return {"success": False, "error": f"{source} 下找到 {len(bridges)} 个 cordova-ad-bridge.js，应为 1 个"}
-    bridge = bridges[0]
-    with open(os.path.join(source, bridge), encoding="utf-8", newline="") as stream:
-        script = stream.read()
-    plugin = find_ad_plugin_class_name(target_path)
-    pattern = re.compile(
-        r"""(\bexecFn\s*\(\s*function\s*\([^)]*\)\s*\{[^{}]*\}\s*,\s*"""
-        r"""function\s*\([^)]*\)\s*\{[^{}]*\}\s*,\s*)(['"])[\w$]*AdPlugin\2"""
-        r"""(?=\s*,\s*(['"])showRewardAd\3\s*,\s*\[\s*\]\s*\))"""
-    )
-    updated, count = pattern.subn(lambda m: m[1] + m[2] + plugin + m[2], script)
-    if count != 1:
-        return {"success": False, "error": f"{bridge} 中匹配到 {count} 处激励广告 execFn 调用，应为 1 处"}
-    os.makedirs(target, exist_ok=True)
-    _copy_game_resources(source, target, cordova_dir, log)
-    if updated != script:
-        with open(os.path.join(target, bridge), "w", encoding="utf-8", newline="") as stream:
-            stream.write(updated)
-    log(f"已配置 {bridge} 的 showRewardAd 插件：{plugin}")
-    return {"success": True, "ad_plugin_class": plugin, "bridge": bridge}
-
-
-def _copy_game_resources(game_src_dir, target_assets_game, cordova_dir, _log):
-    # 3. 拷贝游戏资源文件到 target_assets_game
-    _log(f"正在拷贝游戏资源 -> {target_assets_game}...")
-    copied_files = 0
-    for item in os.listdir(game_src_dir):
-        s = os.path.join(game_src_dir, item)
-        d = os.path.join(target_assets_game, item)
-        if os.path.isdir(s):
-            if os.path.exists(d):
-                safe_rmtree(d)
-            shutil.copytree(s, d)
-            ensure_tree_writable(d)
-        else:
-            safe_copy_file(s, d)
-        copied_files += 1
-    _log(f"  [√] 已将游戏资源 ({copied_files} 项) 拷贝至 assets/game/")
-
-    # 4. 确保 assets/game/ 目录下有 cordova.js
+    # 4. 确保 assets/game/ 目录下有 cordova.js（源工程自带则直接保留，不覆盖）
     src_cordova = os.path.join(cordova_dir, CORDOVA_JS_FILE)
     dst_cordova = os.path.join(target_assets_game, CORDOVA_JS_FILE)
-    if os.path.exists(src_cordova):
+    if os.path.isfile(dst_cordova) and os.path.getsize(dst_cordova) > 0:
+        _log(f"  [√] 已保留源工程自带 {CORDOVA_JS_FILE}")
+    elif os.path.exists(src_cordova):
         safe_copy_file(src_cordova, dst_cordova)
-        _log(f"  [√] 已确保 cordova.js 就绪 -> {dst_cordova}")
+        _log(f"  [√] 已补充 {CORDOVA_JS_FILE} -> {dst_cordova}")
 
-def _inject_game_platform(target_assets_game, target_path, _log):
+    ad_plugin_class = find_ad_plugin_class_name(target_path)
+    _log(f"解析到激励广告插件类名: {ad_plugin_class}")
+
+    # 5. 若包含 cordova-ad-bridge.js（H5 工程模式），保留源 index.html 并仅替换 AdPlugin 类名
+    bridge_path = os.path.join(target_assets_game, _AD_BRIDGE_JS_FILE)
     target_index = os.path.join(target_assets_game, INDEX_HTML_FILE)
+    if os.path.isfile(bridge_path):
+        bridge_patched = 0
+        for patch_file in (bridge_path, target_index):
+            if not os.path.isfile(patch_file):
+                continue
+            make_writable(patch_file)
+            content = ""
+            used_enc = 'utf-8'
+            for enc in ('utf-8', 'gbk', 'latin-1'):
+                try:
+                    with open(patch_file, 'r', encoding=enc) as f:
+                        content = f.read()
+                    used_enc = enc
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if not content:
+                continue
+            new_content, count = _AD_PLUGIN_LITERAL_RE.subn(
+                lambda m: f'{m.group(1)}{ad_plugin_class}{m.group(1)}',
+                content,
+            )
+            if count > 0 and new_content != content:
+                with open(patch_file, 'w', encoding=used_enc) as f:
+                    f.write(new_content)
+                bridge_patched += count
+                _log(f"  [√] 已替换 {os.path.basename(patch_file)} 中的 AdPlugin -> {ad_plugin_class} ({count} 处)")
+        if bridge_patched == 0:
+            _log(f"  [i] 检测到 {_AD_BRIDGE_JS_FILE}，未发现需要替换的 AdPlugin 字面量，保留原文件")
+        return {
+            'success': True,
+            'mode': 'cordova-ad-bridge',
+            'archive_path': archive_path or existing_dir,
+            'ad_plugin_class': ad_plugin_class,
+            'bridge_patched': bridge_patched,
+        }
+
+    # 6. 传统模式：修改 assets/game/index.html 注入 cordova.js 与 window.platform 接管激励
     if not os.path.exists(target_index):
         _log(f"目标工程中未找到 {target_index}，跳过代码注入")
         return {'success': True, 'warning': '未找到 index.html'}
 
     make_writable(target_index)
-
-    ad_plugin_class = find_ad_plugin_class_name(target_path)
-    _log(f"解析到激励广告插件类名: {ad_plugin_class}")
 
     html_content = ""
     for enc in ['utf-8', 'gbk', 'latin-1']:
@@ -954,8 +1034,289 @@ def _inject_game_platform(target_assets_game, target_path, _log):
 
     return {
         'success': True,
+        'archive_path': archive_path or existing_dir,
         'ad_plugin_class': ad_plugin_class,
     }
+
+
+def _escape_java_string(value: str) -> str:
+    return value.replace('\\', '\\\\').replace('"', '\\"')
+
+
+def parse_topon_ad_text(text: str) -> dict:
+    """从粘贴的配置文案中提取 应用包名 / TopOn AppID / AppKey / 激励视频广告位 ID。"""
+    game_package = ''
+    app_id = ''
+    app_key = ''
+    placement_id = ''
+
+    raw_lines = [ln.strip() for ln in (text or '').splitlines() if ln.strip()]
+    in_reward_block = False
+    for line in raw_lines:
+        m_pkg = re.match(
+            r'^(?:应用包名|游戏包名|包名|package(?:_name)?)\s*[:：=]\s*(\S+)$',
+            line, re.IGNORECASE,
+        )
+        if m_pkg and not game_package:
+            cand = m_pkg.group(1).strip().strip('"').strip("'")
+            if _BATCH_PKG_RE.match(cand):
+                game_package = cand
+                in_reward_block = False
+                continue
+
+        if not game_package:
+            m_link = re.search(r'[?&]id=([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)', line)
+            if m_link:
+                game_package = m_link.group(1).strip()
+                in_reward_block = False
+                continue
+
+        m_id = re.match(r'^(?:应用\s*ID|topon[_\s-]*app[_\s-]*id|app[_\s-]*id)\s*[:：=]\s*(\S+)$', line, re.IGNORECASE)
+        if m_id and not app_id:
+            app_id = m_id.group(1).strip().strip('"').strip("'")
+            in_reward_block = False
+            continue
+
+        m_key = re.match(r'^(?:app\s*key|topon[_\s-]*app[_\s-]*key|app[_\s-]*key)\s*[:：=]\s*(\S+)$', line, re.IGNORECASE)
+        if m_key and not app_key:
+            app_key = m_key.group(1).strip().strip('"').strip("'")
+            in_reward_block = False
+            continue
+
+        m_inline_rw = re.match(
+            r'^(?:外部激励|激励视频广告位|激励视频|激励广告位|激励|reward(?:_placement)?_id|placement_id)\s*[:：=]\s*(\S+)$',
+            line, re.IGNORECASE,
+        )
+        if m_inline_rw and not placement_id:
+            placement_id = m_inline_rw.group(1).strip().strip('"').strip("'")
+            in_reward_block = False
+            continue
+
+        if re.match(r'^(?:外部激励|激励视频广告位|激励视频|激励)$', line, re.IGNORECASE):
+            in_reward_block = True
+            continue
+
+        if in_reward_block:
+            m_next_id = re.match(r'^(?:广告位\s*ID|ID|id)\s*[:：=]\s*(\S+)$', line, re.IGNORECASE)
+            if m_next_id and not placement_id:
+                placement_id = m_next_id.group(1).strip().strip('"').strip("'")
+                in_reward_block = False
+                continue
+            if not re.match(r'^(?:ID|广告位)', line, re.IGNORECASE):
+                in_reward_block = False
+
+        # 独立包名行兜底（例如整行就是 com.example.game）
+        if not game_package and _BATCH_PKG_RE.match(line):
+            game_package = line
+
+    return {
+        'game_package': game_package,
+        'topon_app_id': app_id,
+        'topon_app_key': app_key,
+        'reward_placement_id': placement_id,
+    }
+
+
+def _missing_topon_fields(app_id: str, app_key: str, placement_id: str) -> list:
+    missing = []
+    if not (app_id or '').strip():
+        missing.append('TopOn AppID')
+    if not (app_key or '').strip():
+        missing.append('TopOn AppKey')
+    if not (placement_id or '').strip():
+        missing.append('激励视频广告位 ID')
+    return missing
+
+
+def _replace_in_java_candidates(all_java: list, preferred_names: tuple,
+                                pattern: re.Pattern, repl_fn) -> str:
+    ordered = sorted(
+        all_java,
+        key=lambda p: 0 if os.path.basename(p).lower() in preferred_names else 1,
+    )
+    for jf in ordered:
+        try:
+            with open(jf, 'r', encoding='utf-8') as f:
+                content = f.read()
+        except OSError:
+            continue
+        if pattern.search(content):
+            new_content = pattern.sub(repl_fn, content, count=1)
+            make_writable(jf)
+            with open(jf, 'w', encoding='utf-8') as f:
+                f.write(new_content)
+            return jf
+    return ''
+
+
+def replace_topon_ad_params(project_dir: str, topon_app_id: str, topon_app_key: str,
+                            reward_placement_id: str) -> list:
+    """在执行 :app:renameClass 前将 TopOn 广告参数写入 MyApp.java 与 ReeardAd.java / RewardAd.java。
+
+    任一必填参数为空，或模板中找不到对应占位语句，均抛出异常中止创建。
+    """
+    app_id = (topon_app_id or '').strip()
+    app_key = (topon_app_key or '').strip()
+    placement_id = (reward_placement_id or '').strip()
+    missing = _missing_topon_fields(app_id, app_key, placement_id)
+    if missing:
+        raise ValueError(f"缺少必填 TopOn 广告参数: {'、'.join(missing)}")
+
+    java_root = os.path.join(project_dir, ANDROID_APP_JAVA_DIR)
+    all_java = glob_java_files(java_root) if os.path.isdir(java_root) else []
+    if not all_java:
+        raise RuntimeError(f"未在工程中找到 Java 源码目录: {java_root}")
+
+    init_pattern = re.compile(r'TUSDK\.init\s*\(\s*this\s*,\s*"[^"]*"\s*,\s*"[^"]*"\s*\)')
+    init_replacement = f'TUSDK.init(this, "{_escape_java_string(app_id)}", "{_escape_java_string(app_key)}")'
+    init_file = _replace_in_java_candidates(
+        all_java, ('myapp.java',), init_pattern, lambda _m: init_replacement,
+    )
+    if not init_file:
+        raise RuntimeError(
+            "未在模板工程中找到 MyApp.java 的 TUSDK.init(this, \"...\", \"...\") 语句，已中止创建"
+        )
+
+    placement_pattern = re.compile(
+        r'(public\s+static\s+final\s+String\s+PLACEMENT_ID\s*=\s*)"[^"]*"'
+    )
+    escaped_pid = _escape_java_string(placement_id)
+    reward_file = _replace_in_java_candidates(
+        all_java,
+        ('reeardad.java', 'rewardad.java'),
+        placement_pattern,
+        lambda m: f'{m.group(1)}"{escaped_pid}"',
+    )
+    if not reward_file:
+        raise RuntimeError(
+            "未在模板工程中找到 ReeardAd.java / RewardAd.java 的 PLACEMENT_ID 语句，已中止创建"
+        )
+
+    return [
+        f"已更新 {os.path.basename(init_file)}: TUSDK.init(this, \"{app_id}\", \"{app_key[:6]}***\")",
+        f"已更新 {os.path.basename(reward_file)}: PLACEMENT_ID = \"{placement_id}\"",
+    ]
+
+
+def _run_git_cmd(repo_dir: str, args: list, timeout: int = 30):
+    creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) if os.name == 'nt' else 0
+    return subprocess.run(
+        ['git', *args],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=timeout,
+        creationflags=creationflags,
+    )
+
+
+def init_local_git(project_dir: str, project_name: str,
+                      remote_base: str = DEFAULT_GIT_REMOTE_BASE,
+                      branch: str = DEFAULT_GIT_BRANCH,
+                      commit_message: str = DEFAULT_GIT_COMMIT_MSG,
+                      log=None) -> dict:
+    """为新建白包工程初始化本地 Git 仓库：init(-b master) / add . / commit / 绑定 origin。
+
+    远程仓库由用户手动创建并推送；任何步骤失败均返回 success=False 供上层记为警告。
+    """
+    log = log or (lambda _m: None)
+    clean_branch = (branch or DEFAULT_GIT_BRANCH).strip() or DEFAULT_GIT_BRANCH
+    clean_msg = (commit_message or DEFAULT_GIT_COMMIT_MSG).strip() or DEFAULT_GIT_COMMIT_MSG
+    clean_base = (remote_base or '').strip()
+    remote_url = f"{clean_base.rstrip('/')}/{project_name}.git" if clean_base else ''
+
+    res = {
+        'success': False,
+        'branch': clean_branch,
+        'commit_message': clean_msg,
+        'commit_hash': '',
+        'remote_url': remote_url,
+        'error': '',
+        'output': '',
+    }
+    outputs = []
+
+    def _fail(msg: str) -> dict:
+        res['error'] = msg
+        log(f"[!] {msg}")
+        res['output'] = '\n'.join(o for o in outputs if o)
+        return res
+
+    try:
+        p = _run_git_cmd(project_dir, ['init', '-b', clean_branch])
+        if p.returncode != 0:
+            p = _run_git_cmd(project_dir, ['init'])
+            if p.returncode != 0:
+                return _fail(f"git init 失败: {(p.stderr or p.stdout).strip()}")
+            _run_git_cmd(project_dir, ['checkout', '-B', clean_branch])
+        outputs.append((p.stdout or p.stderr or '').strip())
+        log(f"[√] 已初始化 Git 仓库（分支: {clean_branch}）")
+
+        p = _run_git_cmd(project_dir, ['add', '.'])
+        if p.returncode != 0:
+            return _fail(f"git add 失败: {(p.stderr or p.stdout).strip()}")
+        log("[√] 已暂存工程文件 (git add .)")
+
+        p = _run_git_cmd(project_dir, ['commit', '-m', clean_msg])
+        if p.returncode != 0:
+            return _fail(f"git commit 失败: {(p.stderr or p.stdout).strip()}")
+        outputs.append((p.stdout or '').strip())
+        hp = _run_git_cmd(project_dir, ['rev-parse', '--short', 'HEAD'])
+        if hp.returncode == 0:
+            res['commit_hash'] = hp.stdout.strip()
+        log(f"[√] 已创建首次提交: {res['commit_hash']} ({clean_msg})")
+
+        if remote_url:
+            p = _run_git_cmd(project_dir, ['remote', 'add', 'origin', remote_url])
+            if p.returncode != 0:
+                p = _run_git_cmd(project_dir, ['remote', 'set-url', 'origin', remote_url])
+                if p.returncode != 0:
+                    return _fail(f"绑定 origin 失败: {(p.stderr or p.stdout).strip()}")
+            log(f"[√] 已绑定远程仓库地址: {remote_url}")
+        else:
+            log("[-] 未配置 Git 仓库前缀，跳过绑定 origin")
+
+        res['success'] = True
+        res['output'] = '\n'.join(o for o in outputs if o)
+        return res
+    except subprocess.TimeoutExpired:
+        res['error'] = 'Git 操作超时（请检查 Git 环境或仓库配置）'
+        log(f"[!] {res['error']}")
+        res['output'] = '\n'.join(outputs)
+        return res
+    except FileNotFoundError:
+        res['error'] = '未检测到 git 命令，请确认 Git 已安装并加入 PATH'
+        log(f"[!] {res['error']}")
+        return res
+    except Exception as exc:
+        res['error'] = f"Git 异常: {exc}"
+        log(f"[!] {res['error']}")
+        res['output'] = '\n'.join(outputs)
+        return res
+
+
+_HTML_LANDSCAPE_RE = re.compile(
+    r'id\s*=\s*["\']rotdevice["\']|<meta[^>]+name\s*=\s*["\']screen-orientation["\'][^>]+content\s*=\s*["\']landscape["\']',
+    re.IGNORECASE,
+)
+
+
+def detect_game_html_landscape(index_html_path: str) -> bool:
+    """检测游戏 index.html 是否为横屏游戏（含 rotdevice 竖屏遮罩或 screen-orientation=landscape）。"""
+    if not index_html_path or not os.path.isfile(index_html_path):
+        return False
+    for enc in ('utf-8', 'gbk', 'latin-1'):
+        try:
+            with open(index_html_path, 'r', encoding=enc) as f:
+                html = f.read()
+            return bool(_HTML_LANDSCAPE_RE.search(html))
+        except UnicodeDecodeError:
+            continue
+        except OSError:
+            return False
+    return False
 
 
 def create_game_project(game_name, game_package,
@@ -969,8 +1330,16 @@ def create_game_project(game_name, game_package,
                         run_gradle=True,
                         game_cn_name="",
                         game_asset_dir=None,
-                        app_id='',
-                        app_key=''):
+                        fallback_asset_dir=DEFAULT_H5_PROJECT_ROOT_DIR,
+                        topon_app_id="",
+                        topon_app_key="",
+                        reward_placement_id="",
+                        require_topon=False,
+                        init_git=False,
+                        git_remote_base=DEFAULT_GIT_REMOTE_BASE,
+                        git_branch=DEFAULT_GIT_BRANCH,
+                        git_commit_msg=DEFAULT_GIT_COMMIT_MSG,
+                        landscape=False):
     """创建游戏白包工程的核心函数。
 
     返回:
@@ -994,16 +1363,21 @@ def create_game_project(game_name, game_package,
     if stage_cb:
         stage_cb(5, "校验输入参数与环境...")
 
-    app_id = (app_id or '').strip()
-    app_key = (app_key or '').strip()
-    if bool(app_id) != bool(app_key):
-        raise ValueError("应用ID 和 App Key 请同时填写")
     clean_name = game_name.strip()
     clean_package = game_package.strip()
     if not clean_name:
         raise ValueError("项目名称不能为空")
     if not clean_package:
         raise ValueError("应用包名不能为空")
+
+    clean_topon_app_id = (topon_app_id or "").strip()
+    clean_topon_app_key = (topon_app_key or "").strip()
+    clean_reward_pid = (reward_placement_id or "").strip()
+    has_any_topon = any((clean_topon_app_id, clean_topon_app_key, clean_reward_pid))
+    if require_topon or has_any_topon:
+        missing_topon = _missing_topon_fields(clean_topon_app_id, clean_topon_app_key, clean_reward_pid)
+        if missing_topon:
+            raise ValueError(f"缺少必填 TopOn 广告参数: {'、'.join(missing_topon)}")
 
     pkg_pattern = re.compile(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$')
     if not pkg_pattern.match(clean_package):
@@ -1047,7 +1421,7 @@ def create_game_project(game_name, game_package,
     # 1. 拷贝模板
     if stage_cb:
         stage_cb(20, "正在拷贝模板工程...")
-    logs.append("\n[1/9] 拷贝模板工程...")
+    logs.append("\n[1/6] 拷贝模板工程...")
     # 跳过 local.properties / .gradle / build 等：
     #   local.properties 里写的是模板作者机器的 sdk.dir，拷过来新工程直接构建失败；
     #   .gradle 缓存和 build 产物里全是绝对路径和旧产物，纯粹是包袱。
@@ -1070,7 +1444,7 @@ def create_game_project(game_name, game_package,
     # 2. 修改 Java 包路径
     if stage_cb:
         stage_cb(40, "正在重构 Java 源码包路径...")
-    logs.append("\n[2/9] 重构 Java 源码包路径...")
+    logs.append("\n[2/6] 重构 Java 源码包路径...")
     package_parts = clean_package.split(".")
     package_path = os.path.join(*package_parts)
     old_java_dir = os.path.join(target_path, ANDROID_APP_JAVA_DIR, OLD_PACKAGE_PATH)
@@ -1096,7 +1470,7 @@ def create_game_project(game_name, game_package,
     # 3. 替换工程文件内容
     if stage_cb:
         stage_cb(55, "替换工程配置与生成随机类名前缀...")
-    logs.append("\n[3/9] 替换工程文件配置...")
+    logs.append("\n[3/6] 替换工程文件配置...")
 
     # 随机生成类名前缀 (3-5 字母，首字母大写)
     class_prefix = generate_class_prefix()
@@ -1129,10 +1503,30 @@ def create_game_project(game_name, game_package,
     replace_in_file(manifest_file, "${applicationId}", clean_package)
     logs.append(f"  [√] 已更新 AndroidManifest.xml 的 ${{applicationId}} -> {clean_package}")
 
+    # 3.2 替换 TopOn 广告参数（必须在 :app:renameClass 重命名类名之前完成）
+    if require_topon or has_any_topon:
+        ad_msgs = replace_topon_ad_params(
+            target_path,
+            clean_topon_app_id,
+            clean_topon_app_key,
+            clean_reward_pid,
+        )
+        for am in ad_msgs:
+            logs.append(f"  [√] {am}")
+
     # 3.5 替换游戏图标（若提供）
-    clean_icon = find_game_icon(icon_path, clean_name)
+    clean_icon = (icon_path or "").strip().strip('"').strip("'")
     icon_replaced = False
-    if clean_icon:
+    if clean_icon and os.path.exists(clean_icon):
+        if os.path.isdir(clean_icon):
+            candidate = None
+            for name in ('icon.png', 'app_icon.png', 'logo.png', 'icon.jpg', 'icon.webp'):
+                cand = os.path.join(clean_icon, name)
+                if os.path.isfile(cand):
+                    candidate = cand
+                    break
+            clean_icon = candidate
+
         if clean_icon and os.path.isfile(clean_icon):
             if stage_cb:
                 stage_cb(65, "生成与替换一套 Android 游戏图标...")
@@ -1145,12 +1539,12 @@ def create_game_project(game_name, game_package,
         else:
             logs.append("\n[3+] 指定路径为目录且无可用图片，自动沿用模板默认图标")
     else:
-        logs.append("\n[3+] 未在图标目录的项目同名文件夹中找到 Icon.png 或 Icon.jpg，沿用模板默认图标")
+        logs.append("\n[3+] 未指定新图标，沿用模板默认图标")
 
     # 4. 创建专属 JKS 签名
     if stage_cb:
         stage_cb(70, "生成专属签名文件 (keytool)...")
-    logs.append("\n[4/9] 生成专属 JKS 签名...")
+    logs.append("\n[4/7] 生成专属 JKS 签名...")
     jks_file, jks_backup = create_keystore(target_path, clean_package, backup_dir=jks_backup_dir)
     logs.append(f"  [√] 签名文件已生成: {jks_file}")
     logs.append(f"  [√] 签名备份已存至: {jks_backup}")
@@ -1158,7 +1552,7 @@ def create_game_project(game_name, game_package,
     # 5. 拷贝与注入 JS 文件
     if stage_cb:
         stage_cb(82, "拷贝与注入 Cordova / JSJava 交互脚本...")
-    logs.append("\n[5/9] 注入 Cordova 与 JS 交互脚本...")
+    logs.append("\n[5/7] 注入 Cordova 与 JS 交互脚本...")
     js_msgs = copy_and_inject_js(target_path, cordova_dir=cordova_dir)
     for jm in js_msgs:
         logs.append(f"  [√] {jm}")
@@ -1168,7 +1562,7 @@ def create_game_project(game_name, game_package,
     if run_gradle:
         if stage_cb:
             stage_cb(90, "正在执行 Gradle 任务 :app:renameClass...")
-        logs.append("\n[6/9] 执行 Gradle 任务 :app:renameClass...")
+        logs.append("\n[6/7] 执行 Gradle 任务 :app:renameClass...")
         try:
             gradle_res = run_gradle_task(target_path, ':app:renameClass', log=lambda m: logs.append(f"  {m}"))
             if gradle_res['success']:
@@ -1184,43 +1578,63 @@ def create_game_project(game_name, game_package,
                 'command': ':app:renameClass',
             }
 
-    if app_id:
-        java_files = glob_java_files(os.path.join(target_path, ANDROID_APP_JAVA_DIR))
-        renamed_prefix = class_prefix if gradle_res and gradle_res['success'] else None
-        logs.append(f"\n[7/9] 广告配置： 开始替换应用ID和 App Key（类名前缀：{renamed_prefix or '当前模板'}）")
-        logs.extend(update_ad_sdk_config(
-            java_files, app_id, app_key, class_prefix=renamed_prefix))
-        logs.append("  [√] 已更新 PLACEMENT_ID 和 SDK 初始化的应用ID、App Key")
-    else:
-        logs.append("\n[7/9] 未填写应用ID和 App Key，沿用模板广告配置")
-
-    # 7. 解压游戏资源包并注入 Cordova 与激励接管代码 (若指定游戏中文名)
+    # 7. 解压/拷贝游戏资源并适配广告插件（主目录优先，未命中自动回退 H5工程 目录）
     clean_cn_name = (game_cn_name or "").strip()
     clean_asset_dir = (game_asset_dir or "").strip() or DEFAULT_GAME_ASSET_DIR
+    clean_fallback_dir = (fallback_asset_dir or "").strip() if fallback_asset_dir is not None else ''
     asset_result = None
 
-    if clean_cn_name:
+    if clean_cn_name or (clean_fallback_dir and game_name):
+        label = clean_cn_name or game_name
         if stage_cb:
-            stage_cb(95, f"正在解压游戏资源包并注入激励接管代码 ({clean_cn_name})...")
-        logs.append(f"\n[8/9] 解压游戏资源包并注入激励接管代码 ({clean_cn_name})...")
+            stage_cb(95, f"正在准备游戏资源与广告桥接 ({label})...")
+        logs.append(f"\n[7/8] 准备游戏资源与广告桥接 ({label})...")
         asset_result = extract_and_inject_game_assets(
             target_path=target_path,
             game_cn_name=clean_cn_name,
             asset_dir=clean_asset_dir,
             cordova_dir=cordova_dir,
+            game_name=game_name,
+            fallback_asset_dir=clean_fallback_dir,
             log=lambda m: logs.append(f"  {m}"),
         )
     else:
-        logs.append("\n[8/9] 按项目名称导入 H5 工程资源")
+        logs.append("\n[7/8] 未指定游戏中文名称，沿用模板工程资源")
+
+    # 7.2 横屏属性处理（手动勾选或自动检测到 index.html 含 rotdevice / landscape）
+    index_html_dst = os.path.join(target_path, ANDROID_APP_ASSETS_GAME_DIR, INDEX_HTML_FILE)
+    auto_landscape = (not landscape) and detect_game_html_landscape(index_html_dst)
+    if landscape or auto_landscape:
+        from .packer import set_manifest_landscape
+
+        manifest_dst = os.path.join(target_path, ANDROID_APP_MANIFEST)
+        found, _changed, land_msg = set_manifest_landscape(manifest_dst)
+        reason = '手动勾选横屏' if landscape else '检测到 index.html 为横屏/含 rotdevice 遮罩'
+        if found:
+            logs.append(f"  [√] ({reason}) {land_msg}")
+        else:
+            logs.append(f"  [!] ({reason}) {land_msg}")
+
+    # 7.5 初始化本地 Git 仓库并首次提交（容错记警告，不阻断工程创建）
+    git_result = None
+    if init_git:
         if stage_cb:
-            stage_cb(95, "正在导入 H5 工程资源...")
-        asset_result = import_h5_game_resources(target_path, clean_name, cordova_dir, logs.append)
+            stage_cb(97, "正在初始化本地 Git 并提交...")
+        logs.append("\n[8/9] 初始化 Git 仓库...")
+        git_result = init_local_git(
+            project_dir=target_path,
+            project_name=project_name,
+            remote_base=git_remote_base,
+            branch=git_branch,
+            commit_message=git_commit_msg,
+            log=lambda m: logs.append(f"  {m}"),
+        )
 
     # 8. 完成
     duration = time.time() - start_time
     if stage_cb:
         stage_cb(100, f"工程创建成功 (耗时 {duration:.2f}s)")
-    logs.append("\n[9/9] 完成!")
+    logs.append("\n[完成]!")
     logs.append(f"✅ 游戏白包工程已创建成功！")
     logs.append(f"路径: {target_path}")
 
@@ -1241,6 +1655,7 @@ def create_game_project(game_name, game_package,
         'icon_replaced': icon_replaced,
         'gradle_result': gradle_res,
         'asset_result': asset_result,
+        'git_result': git_result,
         'game_cn_name': clean_cn_name,
         'duration': duration,
         'logs': logs,
@@ -1288,8 +1703,6 @@ def game_project_pipeline(text, _template_text='', progress_cb=None):
             icon_path=game_icon,
             game_cn_name=game_cn_name,
             game_asset_dir=game_asset_dir,
-            app_id=parsed.get('app_id', ''),
-            app_key=parsed.get('app_key', ''),
         )
         logs = res['logs']
         gr = res.get('gradle_result')
@@ -1298,18 +1711,18 @@ def game_project_pipeline(text, _template_text='', progress_cb=None):
 
         ar = res.get('asset_result')
         if ar and not ar.get('success'):
-            warnings.append(f"游戏资源导入与代码注入失败: {ar.get('error', '')}")
+            warnings.append(f"游戏资源解压与代码注入失败: {ar.get('error', '')}")
+        elif res.get('game_cn_name') and ar and ar.get('skipped'):
+            warnings.append(f"游戏资源未解压（{res['game_cn_name']}）: {ar.get('reason', '已跳过')}")
 
         gradle_desc = '未执行'
         if gr:
             gradle_desc = '成功 [BUILD SUCCESSFUL] (类名混淆重命名已完成)' if gr['success'] else f"失败 (退出码 {gr['returncode']})"
 
         asset_desc = '沿用模板默认资源'
-        if ar:
-            if ar.get('bridge'):
-                asset_desc = f"已导入 H5 资源，{ar['bridge']} 使用 {ar['ad_plugin_class']}"
-            elif ar.get('success') and not ar.get('skipped'):
-                asset_desc = f"已导入并在 index.html 注入 {ar.get('ad_plugin_class', '')} 激励接管"
+        if res.get('game_cn_name'):
+            if ar and ar.get('success') and not ar.get('skipped'):
+                asset_desc = f"已解压并在 index.html 注入 {ar.get('ad_plugin_class', '')} 激励接管"
             elif ar and ar.get('skipped'):
                 asset_desc = f"已跳过 ({ar.get('reason', '')})"
             elif ar:
@@ -1372,4 +1785,627 @@ def game_project_pipeline(text, _template_text='', progress_cb=None):
         'target_dir': target_dir,
         'alert': alert,
         'notice': notice,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 批量创建白包工程引擎
+# --------------------------------------------------------------------------- #
+_BATCH_PKG_RE = re.compile(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$')
+_BATCH_HEADER_KEYWORDS = (
+    '项目名称', '游戏名称', '工程名称', 'project_name', 'game_name', 'name',
+)
+_BATCH_HEADER_PKG_KEYWORDS = (
+    '包名', '应用包名', '游戏包名', 'package', 'package_name',
+)
+
+
+def _split_batch_line(line: str):
+    """将单行批量文本按优先级拆分为列：Tab > 竖线(|/｜) > 逗号(,/，)。"""
+    if '\t' in line:
+        parts = line.split('\t')
+    elif '|' in line or '｜' in line:
+        parts = re.split(r'[|｜]', line)
+    elif ',' in line or '，' in line:
+        parts = re.split(r'[,，]', line)
+    else:
+        # 退化：尝试按两个及以上连续空格分列，否则整行作为单列
+        parts = re.split(r'\s{2,}', line)
+    return [p.strip().strip('"').strip("'") for p in parts]
+
+
+def _is_batch_header_row(cols):
+    if len(cols) < 2:
+        return False
+    c0 = cols[0].strip().lower()
+    c1 = cols[1].strip().lower()
+    return (c0 in _BATCH_HEADER_KEYWORDS) and (c1 in _BATCH_HEADER_PKG_KEYWORDS)
+
+
+def parse_batch_game_project_input(text):
+    """解析批量白包工程文本输入为任务项列表。
+
+    支持：
+    1. Excel/表格直接复制的 Tab 分隔行：项目名称\\t应用包名\\t游戏中文名(可选)\\t图标路径(可选)
+    2. 竖线/全角竖线/逗号分隔行：项目名称 | 应用包名 | 游戏中文名(可选) | 图标路径(可选)
+    3. 自动跳过空行、# 注释行与常见表头行
+    4. 支持直接传入 list[dict]（透传标准化）
+
+    返回: [{'game_name': str, 'game_package': str, 'game_cn_name': str, 'game_icon': str}, ...]
+    """
+    if isinstance(text, list):
+        items = []
+        for raw in text:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get('game_name') or raw.get('name') or raw.get('project_name') or '').strip()
+            pkg = str(raw.get('game_package') or raw.get('package') or raw.get('package_name') or '').strip()
+            cn = str(raw.get('game_cn_name') or raw.get('cn_name') or '').strip()
+            icon = str(raw.get('game_icon') or raw.get('icon') or '').strip().strip('"').strip("'")
+            t_id = str(raw.get('topon_app_id') or '').strip()
+            t_key = str(raw.get('topon_app_key') or '').strip()
+            r_pid = str(raw.get('reward_placement_id') or '').strip()
+            if name or pkg or cn or icon or t_id or t_key or r_pid:
+                items.append({
+                    'game_name': name,
+                    'game_package': pkg,
+                    'game_cn_name': cn,
+                    'topon_app_id': t_id,
+                    'topon_app_key': t_key,
+                    'reward_placement_id': r_pid,
+                    'game_icon': icon,
+                })
+        return items
+
+    items = []
+    for raw_line in (text or '').splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        cols = _split_batch_line(line)
+        # 去掉末尾连续空白列
+        while cols and not cols[-1]:
+            cols.pop()
+        if not cols:
+            continue
+        if _is_batch_header_row(cols):
+            continue
+
+        game_name = cols[0] if len(cols) >= 1 else ''
+        game_package = cols[1] if len(cols) >= 2 else ''
+        game_cn_name = cols[2] if len(cols) >= 3 else ''
+        topon_app_id = ''
+        topon_app_key = ''
+        reward_placement_id = ''
+        game_icon = ''
+
+        if len(cols) >= 6:
+            topon_app_id = cols[3]
+            topon_app_key = cols[4]
+            reward_placement_id = cols[5]
+            game_icon = cols[6] if len(cols) >= 7 else ''
+        elif len(cols) == 4:
+            game_icon = cols[3]
+        elif len(cols) == 5:
+            topon_app_id = cols[3]
+            topon_app_key = cols[4]
+
+        # 容错：若前两列顺序写反（第1列是包名、第2列不是包名），自动交换
+        if (
+            game_name
+            and game_package
+            and _BATCH_PKG_RE.match(game_name)
+            and not _BATCH_PKG_RE.match(game_package)
+        ):
+            game_name, game_package = game_package, game_name
+
+        # 容错：若只有3列且第3列是真实图片路径，则识别为图标路径覆盖
+        if (
+            game_cn_name
+            and not game_icon
+            and game_cn_name.lower().endswith(('.png', '.jpg', '.jpeg', '.webp'))
+            and (os.path.sep in game_cn_name or '/' in game_cn_name or os.path.exists(game_cn_name))
+        ):
+            game_icon = game_cn_name
+            game_cn_name = ''
+
+        items.append({
+            'game_name': game_name,
+            'game_package': game_package,
+            'game_cn_name': game_cn_name,
+            'topon_app_id': topon_app_id,
+            'topon_app_key': topon_app_key,
+            'reward_placement_id': reward_placement_id,
+            'game_icon': game_icon,
+        })
+    return items
+
+
+def validate_batch_items(items, output_base=DEFAULT_OUTPUT_PATH,
+                         icon_root_dir=DEFAULT_GAME_ICON_ROOT_DIR,
+                         check_icon_fs=False,
+                         require_topon=False):
+    """对批量任务项执行静态预校验（含批内重复与目标目录冲突检查）。
+
+    返回与 items 等长的列表，每项为:
+        {
+            'index': int,
+            'valid': bool,
+            'errors': list[str],
+            'warnings': list[str],
+            'project_name': str,
+            'target_path': str,
+            'resolved_icon': str,
+        }
+    """
+    seen_pkgs = {}
+    seen_dirs = {}
+    results = []
+
+    for idx, item in enumerate(items):
+        errors = []
+        warnings = []
+        name = (item.get('game_name') or '').strip()
+        pkg = (item.get('game_package') or '').strip()
+        cn_name = (item.get('game_cn_name') or '').strip()
+        manual_icon = (item.get('game_icon') or '').strip().strip('"').strip("'")
+        enabled = item.get('enabled', True)
+
+        if not name:
+            errors.append('缺少项目名称')
+        if not pkg:
+            errors.append('缺少应用包名')
+        elif not _BATCH_PKG_RE.match(pkg):
+            errors.append(f'包名格式非法: {pkg}')
+
+        project_name = make_project_dir_name(name) if name else ''
+        target_path = os.path.join(output_base, project_name) if project_name else ''
+
+        if pkg and _BATCH_PKG_RE.match(pkg):
+            pkg_key = pkg.lower()
+            if pkg_key in seen_pkgs:
+                errors.append(f'批内包名重复（与第 {seen_pkgs[pkg_key] + 1} 项冲突）')
+            else:
+                seen_pkgs[pkg_key] = idx
+
+        if project_name:
+            dir_key = project_name.lower()
+            if dir_key in seen_dirs:
+                errors.append(f'批内工程目录名重复（与第 {seen_dirs[dir_key] + 1} 项冲突）')
+            else:
+                seen_dirs[dir_key] = idx
+
+        if target_path and os.path.exists(target_path):
+            errors.append(f'目标目录已存在: {project_name}')
+
+        if require_topon:
+            missing_ad = _missing_topon_fields(
+                item.get('topon_app_id', ''),
+                item.get('topon_app_key', ''),
+                item.get('reward_placement_id', ''),
+            )
+            if missing_ad:
+                errors.append(f"缺少必填广告参数: {' / '.join(missing_ad)}")
+
+        resolved_icon = ''
+        if manual_icon:
+            if os.path.exists(manual_icon):
+                resolved_icon = manual_icon
+            else:
+                warnings.append('指定图标路径不存在，将沿用模板默认图标')
+        elif check_icon_fs and name and icon_root_dir:
+            try:
+                resolved_icon = find_project_icon_file(name, icon_root_dir) or ''
+            except Exception:
+                resolved_icon = ''
+
+        if not cn_name:
+            warnings.append('未填中文名（沿用模板资源）')
+
+        results.append({
+            'index': idx,
+            'valid': len(errors) == 0,
+            'errors': errors,
+            'warnings': warnings,
+            'project_name': project_name,
+            'target_path': target_path,
+            'resolved_icon': resolved_icon,
+        })
+
+    return results
+
+
+def create_game_projects_batch(items,
+                               output_base=DEFAULT_OUTPUT_PATH,
+                               game_asset_dir=None,
+                               game_icon_dir=None,
+                               template_path=DEFAULT_TEMPLATE_PATH,
+                               jks_backup_dir=DEFAULT_JKS_BACKUP_DIR,
+                               cordova_dir=DEFAULT_CORDOVA_DIR,
+                               run_gradle=True,
+                               item_cb=None,
+                               cancel_check=None,
+                               require_topon=False,
+                               init_git=False,
+                               git_remote_base=DEFAULT_GIT_REMOTE_BASE,
+                               git_branch=DEFAULT_GIT_BRANCH,
+                               git_commit_msg=DEFAULT_GIT_COMMIT_MSG,
+                               landscape=False):
+    """严格串行批量创建白包工程，容错继续执行剩余项。
+
+    item_cb(idx, event, payload):
+        event in ('start', 'progress', 'done', 'warn', 'error', 'skip')
+        - 'start':    {'name': ..., 'package': ...}
+        - 'progress': {'pct': int, 'msg': str}
+        - 'done':     res dict
+        - 'warn':     res dict (含 warnings)
+        - 'error':    {'error': str, 'logs': list[str]}
+        - 'skip':     {'reason': str}
+    """
+    t0 = time.time()
+    clean_asset_dir = (game_asset_dir or '').strip() or DEFAULT_GAME_ASSET_DIR
+    clean_icon_dir = (game_icon_dir or '').strip() or DEFAULT_GAME_ICON_ROOT_DIR
+    total = len(items)
+    records = []
+    ok_count = 0
+    warn_count = 0
+    fail_count = 0
+    skip_count = 0
+
+    def _record_skip(idx, name, pkg, reason):
+        nonlocal skip_count
+        records.append({
+            'index': idx,
+            'status': 'skipped',
+            'game_name': name,
+            'game_package': pkg,
+            'error': reason,
+            'warnings': [],
+            'result': None,
+            'logs': [reason],
+        })
+        skip_count += 1
+        if item_cb:
+            item_cb(idx, 'skip', {'reason': reason})
+
+    for idx, item in enumerate(items):
+        if cancel_check and cancel_check():
+            _record_skip(idx, item.get('game_name', ''), item.get('game_package', ''), '用户已取消剩余队列')
+            continue
+
+        game_name = (item.get('game_name') or '').strip()
+        game_package = (item.get('game_package') or '').strip()
+        game_cn_name = (item.get('game_cn_name') or '').strip()
+        manual_icon = (item.get('game_icon') or '').strip().strip('"').strip("'")
+        enabled = item.get('enabled', True)
+
+        if not enabled:
+            _record_skip(idx, game_name, game_package, '已跳过（未勾选）')
+            continue
+
+        if item_cb:
+            item_cb(idx, 'start', {'name': game_name, 'package': game_package})
+
+        # 若未显式传图标路径，尝试按图标根目录自动匹配
+        icon_path = manual_icon
+        if not icon_path and game_name and clean_icon_dir:
+            try:
+                icon_path = find_project_icon_file(game_name, clean_icon_dir) or ''
+            except Exception:
+                icon_path = ''
+
+        def _stage(pct, msg, _idx=idx):
+            if item_cb:
+                item_cb(_idx, 'progress', {'pct': pct, 'msg': msg})
+
+        try:
+            res = create_game_project(
+                game_name=game_name,
+                game_package=game_package,
+                template_path=template_path,
+                output_base=output_base,
+                jks_backup_dir=jks_backup_dir,
+                cordova_dir=cordova_dir,
+                stage_cb=_stage,
+                auto_open=False,
+                icon_path=icon_path,
+                run_gradle=run_gradle,
+                game_cn_name=game_cn_name,
+                game_asset_dir=clean_asset_dir,
+                topon_app_id=item.get('topon_app_id', ''),
+                topon_app_key=item.get('topon_app_key', ''),
+                reward_placement_id=item.get('reward_placement_id', ''),
+                require_topon=require_topon,
+                init_git=init_git,
+                git_remote_base=git_remote_base,
+                git_branch=git_branch,
+                git_commit_msg=git_commit_msg,
+                landscape=landscape,
+            )
+            item_warnings = []
+            gr = res.get('gradle_result')
+            if gr and not gr.get('success'):
+                item_warnings.append(f"Gradle :app:renameClass 失败 (退出码 {gr.get('returncode')})")
+            ar = res.get('asset_result')
+            if ar and not ar.get('success'):
+                item_warnings.append(f"游戏资源处理失败: {ar.get('error', '')}")
+            elif game_cn_name and ar and ar.get('skipped'):
+                item_warnings.append(f"游戏资源未解压（{game_cn_name}）: {ar.get('reason', '已跳过')}")
+            gitr = res.get('git_result')
+            if gitr and not gitr.get('success'):
+                item_warnings.append(gitr.get('error') or 'Git 操作失败')
+
+            if item_warnings:
+                status = 'warn'
+                warn_count += 1
+                if item_cb:
+                    item_cb(idx, 'warn', {'result': res, 'warnings': item_warnings})
+            else:
+                status = 'ok'
+                ok_count += 1
+                if item_cb:
+                    item_cb(idx, 'done', {'result': res, 'warnings': []})
+
+            records.append({
+                'index': idx,
+                'status': status,
+                'game_name': game_name,
+                'game_package': game_package,
+                'game_cn_name': game_cn_name,
+                'error': '',
+                'warnings': item_warnings,
+                'result': res,
+                'logs': res.get('logs', []),
+            })
+        except Exception as exc:
+            err_str = str(exc)
+            fail_count += 1
+            err_logs = [f"[×] 创建失败 ({game_name} / {game_package}): {err_str}"]
+            records.append({
+                'index': idx,
+                'status': 'error',
+                'game_name': game_name,
+                'game_package': game_package,
+                'game_cn_name': game_cn_name,
+                'error': err_str,
+                'warnings': [],
+                'result': None,
+                'logs': err_logs,
+            })
+            if item_cb:
+                item_cb(idx, 'error', {'error': err_str, 'logs': err_logs})
+
+    return {
+        'total': total,
+        'ok_count': ok_count,
+        'warn_count': warn_count,
+        'fail_count': fail_count,
+        'skip_count': skip_count,
+        'duration': time.time() - t0,
+        'output_base': output_base,
+        'records': records,
+    }
+
+
+def format_batch_summary(batch_res: dict) -> list[str]:
+    """统一格式化批量创建白包工程汇总报告（CLI 与 WebUI 共用）。"""
+    st_map = {'ok': '[√]', 'warn': '[!]', 'error': '[×]', 'skipped': '[-]'}
+    lines = [
+        '=' * 58,
+        f"批量创建白包工程完成（总耗时 {float(batch_res.get('duration', 0.0)):.1f} 秒）",
+        '=' * 58,
+        f"总计: {batch_res.get('total', 0)}   成功: {batch_res.get('ok_count', 0)}   "
+        f"警告: {batch_res.get('warn_count', 0)}   失败: {batch_res.get('fail_count', 0)}   "
+        f"跳过: {batch_res.get('skip_count', 0)}",
+        f"输出根目录: {batch_res.get('output_base', DEFAULT_OUTPUT_PATH)}",
+        '-' * 58,
+    ]
+    for rec in batch_res.get('records', []):
+        tag = st_map.get(rec.get('status', ''), '[?]')
+        line = f"{tag} {rec.get('game_name', '')} ({rec.get('game_package', '')})"
+        res = rec.get('result') or {}
+        target_path = res.get('target_path') or rec.get('target_path', '')
+        class_prefix = res.get('class_prefix') or rec.get('class_prefix', '')
+        gitr = res.get('git_result') or {}
+        git_hash = gitr.get('commit_hash') or rec.get('git_commit_hash', '')
+        git_remote = gitr.get('remote_url') or rec.get('git_remote_url', '')
+        if target_path:
+            line += f"\n    路径: {target_path} | 前缀: {class_prefix}"
+        if git_hash:
+            line += f"\n    Git: {git_hash}{f' -> {git_remote}' if git_remote else ''}"
+        warns = rec.get('warnings') or []
+        if warns:
+            line += f"\n    警告: {'；'.join(warns)}"
+        if rec.get('status') == 'error' and rec.get('error'):
+            line += f"\n    错误: {rec['error']}"
+        lines.append(line)
+    return lines
+
+
+def batch_game_project_pipeline(text, _template_text='', progress_cb=None):
+    """CLI / 通用 pipeline：解析批量文本并串行创建白包工程。"""
+    items = parse_batch_game_project_input(text)
+    if not items:
+        err_msg = '未解析到任何批量工程条目。每行格式：项目名称 | 应用包名 | 游戏中文名(可选)'
+        return {
+            'panes': [('说明', HELP_TEXT), ('警告', err_msg)],
+            'warnings': [err_msg],
+            'package': '',
+            'alert': err_msg,
+            'notice': '输入为空',
+        }
+
+    validations = validate_batch_items(items)
+    for item, v in zip(items, validations):
+        item['enabled'] = v['valid']
+
+    def _item_cb(idx, event, payload):
+        if not progress_cb:
+            return
+        total = max(1, len(items))
+        name = items[idx].get('game_name', f'#{idx + 1}')
+        if event == 'progress':
+            pct = int(((idx + payload['pct'] / 100.0) / total) * 100)
+            progress_cb(pct, 100, f"[{idx + 1}/{total}] {name}: {payload['msg']}")
+        elif event == 'done':
+            progress_cb(int(((idx + 1) / total) * 100), 100, f"[{idx + 1}/{total}] {name}: 创建完成")
+        elif event == 'warn':
+            progress_cb(int(((idx + 1) / total) * 100), 100, f"[{idx + 1}/{total}] {name}: 完成（有警告）")
+        elif event == 'error':
+            progress_cb(int(((idx + 1) / total) * 100), 100, f"[{idx + 1}/{total}] {name}: 失败")
+
+    batch_res = create_game_projects_batch(items, item_cb=_item_cb)
+    warnings = []
+    summary_lines = format_batch_summary(batch_res)
+    all_logs = []
+    for rec in batch_res['records']:
+        for w in rec.get('warnings', []):
+            warnings.append(f"{rec['game_name']}: {w}")
+        if rec['status'] == 'error':
+            warnings.append(f"{rec['game_name']}: {rec['error']}")
+        all_logs.append(f"\n--- {rec['game_name']} ({rec['game_package']}) ---")
+        all_logs.extend(rec.get('logs', []))
+
+    panes = [
+        ('汇总报告', '\n'.join(summary_lines)),
+        ('执行日志', '\n'.join(all_logs).strip()),
+    ]
+    if warnings:
+        panes.append(('警告', '\n'.join(warnings)))
+
+    return {
+        'panes': panes,
+        'warnings': warnings,
+        'package': '',
+        'target_dir': batch_res['output_base'],
+        'alert': f"完成，但有 {len(warnings)} 条警告/错误" if warnings else '',
+        'notice': f"成功 {batch_res['ok_count']} / 共 {batch_res['total']}",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 已有工程替换 / 补换图标（美术后出图场景）
+# --------------------------------------------------------------------------- #
+_MANIFEST_ICON_RE = re.compile(r'android:icon\s*=\s*"@mipmap/([a-zA-Z0-9_]+)"')
+_ICON_DENSITY_ORDER = (
+    'mipmap-xxxhdpi',
+    'mipmap-xxhdpi',
+    'mipmap-xhdpi',
+    'mipmap-hdpi',
+    'mipmap-mdpi',
+    'mipmap-ldpi',
+)
+
+
+def detect_project_icon_name(project_dir: str, default: str = 'icon.png') -> str:
+    """从工程 AndroidManifest.xml 读取 android:icon="@mipmap/xxx"，默认返回 icon.png。"""
+    manifest_path = os.path.join(project_dir or '', ANDROID_APP_MANIFEST)
+    if not manifest_path or not os.path.isfile(manifest_path):
+        return default
+    try:
+        with open(manifest_path, 'r', encoding='utf-8', errors='ignore') as f:
+            content = f.read()
+        m = _MANIFEST_ICON_RE.search(content)
+        if m:
+            return f"{m.group(1)}.png"
+    except OSError:
+        pass
+    return default
+
+
+def find_existing_project_icon(project_dir: str, icon_name: str = None) -> tuple[str, str]:
+    """定位目标工程当前最高分辨率的现有图标文件。
+
+    返回: (icon_file_path, icon_name)
+    """
+    resolved_name = icon_name or detect_project_icon_name(project_dir)
+    res_dir = os.path.join(project_dir or '', ANDROID_APP_RES_DIR)
+    if not os.path.isdir(res_dir):
+        return '', resolved_name
+
+    stem = os.path.splitext(resolved_name)[0]
+    candidates = [resolved_name, f'{stem}.webp', f'{stem}.jpg']
+    for folder in _ICON_DENSITY_ORDER:
+        folder_path = os.path.join(res_dir, folder)
+        if not os.path.isdir(folder_path):
+            continue
+        for cand in candidates:
+            fp = os.path.join(folder_path, cand)
+            if os.path.isfile(fp):
+                return os.path.normpath(fp), resolved_name
+    return '', resolved_name
+
+
+def replace_project_icon(project_dir: str, source_icon_path: str, icon_name: str = None) -> dict:
+    """将新美术图标缩放生成 6 档 mipmap-* PNG 并原地覆盖到已有 Android 工程。"""
+    clean_proj = (project_dir or '').strip().strip('"').strip("'")
+    clean_icon = (source_icon_path or '').strip().strip('"').strip("'")
+    if not clean_proj or not os.path.isdir(clean_proj):
+        raise FileNotFoundError(f"目标工程目录不存在: {clean_proj}")
+    res_dir = os.path.join(clean_proj, ANDROID_APP_RES_DIR)
+    if not os.path.isdir(res_dir):
+        raise FileNotFoundError(f"未找到 Android 资源目录: {res_dir}")
+    if not clean_icon or not os.path.isfile(clean_icon):
+        raise FileNotFoundError(f"新图标文件不存在: {clean_icon}")
+
+    target_icon_name = icon_name or detect_project_icon_name(clean_proj)
+    logs = generate_and_replace_icons(clean_icon, res_dir, icon_name=target_icon_name)
+    return {
+        'success': True,
+        'project_dir': os.path.normpath(clean_proj),
+        'res_dir': os.path.normpath(res_dir),
+        'icon_name': target_icon_name,
+        'source_icon': os.path.normpath(clean_icon),
+        'logs': logs,
+    }
+
+
+def replace_project_icons_batch(tasks: list) -> dict:
+    """批量补换多个工程的图标，单项失败不中断其余工程。
+
+    tasks: [{'project_dir': str, 'icon_path': str, 'game_name': str(optional), 'icon_name': str(optional)}]
+    """
+    t0 = time.time()
+    records = []
+    ok_count = 0
+    fail_count = 0
+
+    for idx, task in enumerate(tasks or []):
+        proj = (task.get('project_dir') or '').strip()
+        icon_p = (task.get('icon_path') or '').strip()
+        label = (task.get('game_name') or os.path.basename(proj) or f'#{idx + 1}').strip()
+        try:
+            res = replace_project_icon(proj, icon_p, icon_name=task.get('icon_name') or None)
+            ok_count += 1
+            records.append({
+                'index': idx,
+                'status': 'ok',
+                'game_name': label,
+                'project_dir': res['project_dir'],
+                'res_dir': res['res_dir'],
+                'icon_name': res['icon_name'],
+                'source_icon': res['source_icon'],
+                'logs': res['logs'],
+                'error': '',
+            })
+        except Exception as exc:
+            fail_count += 1
+            records.append({
+                'index': idx,
+                'status': 'error',
+                'game_name': label,
+                'project_dir': proj,
+                'res_dir': os.path.join(proj, ANDROID_APP_RES_DIR) if proj else '',
+                'icon_name': '',
+                'source_icon': icon_p,
+                'logs': [],
+                'error': str(exc),
+            })
+
+    return {
+        'total': len(tasks or []),
+        'ok_count': ok_count,
+        'fail_count': fail_count,
+        'duration': time.time() - t0,
+        'records': records,
     }

@@ -32,10 +32,9 @@
     api("com.thinkup.sdk:adapter-tpn-admob:25.5.0.1.1")
     api("com.google.android.gms:play-services-ads:25.5.0")
 
-    //Pangle
-    api("com.thinkup.sdk:adapter-tpn-pangle:8.3.0.4.1.0")
-    api("com.pangle.global:pag-sdk:8.3.0.4")
-    api("com.google.android.gms:play-services-ads-identifier:18.2.0")
+    //Pangle Mediation (独立聚合，不走 TopOn adapter)
+    api("com.pangle.global:pag-sdk-m:8.1.6.3")
+    api ("com.google.android.gms:play-services-ads-identifier:18.2.0")
 
     //Facebook
     api("com.thinkup.sdk:adapter-tpn-facebook:6.22.0.1.0")

@@ -131,6 +131,32 @@ def main_google():
     show(CLI['google'](text), check_json=False)
 
 
+def main_version():
+    """控制台跑 Android 版本号升级并提交 Git。"""
+    from .version_bump import DEFAULT_COMMIT_MESSAGE, bump_and_commit
+
+    _force_utf8_stdio()
+    print('Android 版本号升级并提交 Git：输入游戏名称或工程根目录路径，按下回车执行。')
+    print()
+    project_dir = input('游戏名称 / 工程目录 (例如 BubbleKingdom 或 H:\\HaiWai\\BubbleKingdom): ').strip()
+    if not project_dir:
+        print('未输入路径，退出。')
+        return
+    commit_msg = input(f'提交信息 (回车默认 "{DEFAULT_COMMIT_MESSAGE}"): ').strip() or DEFAULT_COMMIT_MESSAGE
+    push_ans = input('是否同时执行 git push 推送到远程? (Y/n): ').strip().lower()
+    do_push = push_ans in ('', 'y', 'yes', '1', 'true', '是')
+    try:
+        res = bump_and_commit(project_dir, commit_message=commit_msg, push=do_push, log=print)
+    except Exception as exc:
+        print('!! 失败：%s' % exc)
+        return
+    print()
+    print('提交完成：%s (%s)' % (res['commit_hash'], res['commit_message']))
+    print('推送状态：%s' % ('已推送到远程仓库' if res['pushed'] else '未推送（仅本地提交）'))
+    for w in res['warnings']:
+        print('!! 警告：%s' % w)
+
+
 def main_env():
     """控制台跑环境自检。"""
     from . import CLI

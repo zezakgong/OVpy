@@ -1,0 +1,87 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    @apply bg-[#f4f6fa] text-slate-900 dark:bg-[#090d14] dark:text-slate-100;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+/* 现代纤细悬浮滚动条 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply rounded-full bg-slate-300/80 dark:bg-slate-700/80;
+}
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-slate-400 dark:bg-slate-600;
+}
+
+@layer components {
+  .ui-card {
+    @apply rounded-2xl border border-slate-200/80 bg-white shadow-card
+           dark:border-white/[0.08] dark:bg-[#111622]/95 dark:shadow-card-dark;
+  }
+  .ui-subcard {
+    @apply rounded-xl border border-slate-200/70 bg-slate-50/90
+           dark:border-white/[0.06] dark:bg-[#0b0f18]/80;
+  }
+  .ui-input {
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-900
+           placeholder:text-slate-400 transition-all duration-150
+           hover:border-slate-300 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15
+           dark:border-white/[0.1] dark:bg-[#0b0f18] dark:text-slate-100 dark:placeholder:text-slate-500
+           dark:hover:border-white/[0.18] dark:focus:border-blue-400 dark:focus:ring-blue-500/20;
+  }
+  .ui-btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white
+           px-3.5 py-1.5 text-[12.5px] font-semibold text-slate-700 transition-all duration-150
+           hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98]
+           disabled:cursor-not-allowed disabled:opacity-50
+           dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-slate-200
+           dark:hover:border-white/[0.18] dark:hover:bg-white/[0.09];
+  }
+  .ui-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-600
+           bg-gradient-to-b from-blue-500 to-blue-600 px-4 py-1.5 text-[12.5px] font-semibold text-white
+           shadow-sm shadow-blue-500/20 transition-all duration-150
+           hover:from-blue-500 hover:to-blue-700 active:scale-[0.98]
+           disabled:cursor-not-allowed disabled:opacity-50
+           dark:border-blue-500/80 dark:shadow-blue-900/40;
+  }
+  .ui-btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50
+           px-3.5 py-1.5 text-[12.5px] font-semibold text-red-600 transition-all duration-150
+           hover:border-red-300 hover:bg-red-100 active:scale-[0.98]
+           disabled:cursor-not-allowed disabled:opacity-50
+           dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-400
+           dark:hover:bg-red-500/20;
+  }
+  .ui-btn-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5
+           text-[12.5px] font-medium text-slate-500 transition-all duration-150
+           hover:bg-slate-100 hover:text-slate-900
+           dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-slate-100;
+  }
+}
+
+/* 细微淡入动画 */
+@keyframes fadeSlideIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-in {
+  animation: fadeSlideIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}

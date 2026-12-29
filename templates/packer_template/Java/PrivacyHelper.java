@@ -39,6 +39,7 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.content.res.AppCompatResources;
 import androidx.appcompat.widget.AppCompatTextView;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.graphics.Insets;
@@ -53,7 +54,7 @@ public final class PrivacyHelper {
 
     public static final String PRIVACY_URL = "";
 
-        private static final String PREFS_SUFFIX = "_privacy";
+    private static final String PREFS_SUFFIX = "_privacy";
     private static final String KEY_CONSENTED = "privacy_consented";
 
     private static final String DEFAULT_INTRO =
@@ -104,9 +105,12 @@ public final class PrivacyHelper {
             CustomTabsIntent intent = new CustomTabsIntent.Builder().build();
             intent.launchUrl(context, uri);
         } catch (Exception e) {
-            Intent fallback = new Intent(Intent.ACTION_VIEW, uri);
-            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(fallback);
+            try {
+                Intent fallback = new Intent(Intent.ACTION_VIEW, uri);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(fallback);
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -157,6 +161,7 @@ public final class PrivacyHelper {
         }
 
         dialog.show();
+        ViewCompat.requestApplyInsets(contentView);
     }
 
     private static View buildConsentView(
@@ -168,7 +173,9 @@ public final class PrivacyHelper {
                 == Configuration.ORIENTATION_LANDSCAPE;
         int screenWidthPx = activity.getResources().getDisplayMetrics().widthPixels;
         int maxColumnWidthPx = dp(activity, 460);
-        int columnWidthPx = Math.min(screenWidthPx, maxColumnWidthPx);
+        int columnWidthPx = screenWidthPx <= maxColumnWidthPx
+                ? ViewGroup.LayoutParams.MATCH_PARENT
+                : maxColumnWidthPx;
 
         FrameLayout root = new FrameLayout(activity);
         root.setBackgroundColor(COLOR_BACKGROUND);
@@ -399,7 +406,7 @@ public final class PrivacyHelper {
         if (resId == 0) {
             resId = context.getResources().getIdentifier("ic_launcher", "mipmap", context.getPackageName());
         }
-        return resId != 0 ? context.getDrawable(resId) : null;
+        return resId != 0 ? AppCompatResources.getDrawable(context, resId) : null;
     }
 
     private static String getStringOrDefault(Context context, String resName, String fallback) {

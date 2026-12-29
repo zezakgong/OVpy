@@ -540,17 +540,44 @@ def csv_alert(parsed, csv_data, groups):
     return '；'.join(parts) if parts else ''
 
 
+def check_pangle_missing(parsed):
+    """检查 pangle 广告参数是否缺失，返回错误提示字符串（完整则返回 ''）。"""
+    pangle_sec = parsed.get('sections', {}).get('pangle', {})
+    pangle_ads = parsed.get('ads', {}).get('pangle', {})
+
+    missing = []
+    if not (pangle_sec.get('应用ID') or '').strip():
+        missing.append('应用ID')
+    if not (pangle_ads.get('外部插屏') or '').strip():
+        missing.append('外部插屏')
+    if not (pangle_ads.get('外部激励') or '').strip():
+        missing.append('外部激励')
+
+    if not missing:
+        return ''
+    if len(missing) == 3:
+        return '未填写 Pangle 广告参数（缺少 pangle 段的应用ID、外部插屏、外部激励）！'
+    return 'Pangle 广告参数不完整，缺少：%s！' % '、'.join(missing)
+
+
 def ov_pipeline(text):
     """与 mi_pipeline / dkj_pipeline 同一形状，供 GUI 统一驱动。
 
     返回 {'panes': [...], 'warnings': [...], 'package': str,
-          'alert': str, 'notice': str}，第一个页签即"主 JSON"
+          'alert': str, 'notice': str, 'error_popup': str}，第一个页签即"主 JSON"
     （复制/保存默认针对它）。
     alert 非空时 GUI 弹醒目横幅（缺 csv 这类），notice 是横幅第二行的补充。
+    error_popup 非空时 GUI 弹出错误提示框。
     """
     parsed, csv_data, groups, warnings = run_pipeline(text)
 
+    pangle_err = check_pangle_missing(parsed)
+    if pangle_err and pangle_err not in warnings:
+        warnings.insert(0, pangle_err)
+
     alert = csv_alert(parsed, csv_data, groups)
+    if pangle_err and not alert:
+        alert = pangle_err
     notice = ''
     if alert:
         have = {g['id'] for g in groups}
@@ -580,4 +607,5 @@ def ov_pipeline(text):
         'csv_app_name': csv_data.get('app_name', ''),
         'alert': alert,
         'notice': notice,
+        'error_popup': pangle_err,
     }
