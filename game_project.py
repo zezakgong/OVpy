@@ -21,6 +21,7 @@ import sys
 import time
 import random
 import tempfile
+import json
 import zipfile
 
 from . import build_env
@@ -1319,6 +1320,21 @@ def detect_game_html_landscape(index_html_path: str) -> bool:
     return False
 
 
+def filter_google_services(source, package):
+    """为指定包名筛选 Google Services 配置。"""
+    with open(source, encoding="utf-8-sig") as stream:
+        document = json.load(stream)
+    if not isinstance(document, dict) or not isinstance(document.get("client"), list):
+        raise ValueError("Google Services JSON 缺少 client 数组")
+    matches = [client for client in document["client"]
+               if isinstance(client, dict)
+               and client.get("client_info", {}).get("android_client_info", {}).get("package_name") == package]
+    if len(matches) != 1:
+        raise ValueError(f"Google Services 文件中包名 {package} 匹配到 {len(matches)} 项，应为 1 项")
+    document["client"] = matches
+    return (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
 def create_game_project(game_name, game_package,
                         template_path=DEFAULT_TEMPLATE_PATH,
                         output_base=DEFAULT_OUTPUT_PATH,
@@ -1339,7 +1355,9 @@ def create_game_project(game_name, game_package,
                         git_remote_base=DEFAULT_GIT_REMOTE_BASE,
                         git_branch=DEFAULT_GIT_BRANCH,
                         git_commit_msg=DEFAULT_GIT_COMMIT_MSG,
-                        landscape=False):
+                        landscape=False,
+                        google_services_source="",
+                        google_services_output=""):
     """创建游戏白包工程的核心函数。
 
     返回:
@@ -1382,6 +1400,14 @@ def create_game_project(game_name, game_package,
     pkg_pattern = re.compile(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$')
     if not pkg_pattern.match(clean_package):
         raise ValueError(f"包名格式不正确: {clean_package}（例如应为 com.example.game）")
+
+    google_data = None
+    if bool(google_services_source) != bool(google_services_output):
+        raise ValueError("请选择 Google Services 文件并填写输出目录")
+    if google_services_source:
+        if not os.path.isdir(google_services_output):
+            raise ValueError(f"Google Services 输出目录不存在：{google_services_output}")
+        google_data = filter_google_services(google_services_source, clean_package)
 
     if not os.path.exists(template_path):
         raise FileNotFoundError(
@@ -1431,6 +1457,17 @@ def create_game_project(game_name, game_package,
     ensure_tree_writable(target_path)
     logs.append(f"  [√] 成功复制模板 -> {target_path}")
     logs.append(f"  [√] 已跳过机器相关文件: {', '.join(TEMPLATE_COPY_IGNORE)}")
+
+    if google_data is not None:
+        app_file = os.path.join(target_path, "app", "google-services.json")
+        output_folder = os.path.join(google_services_output, project_name)
+        os.makedirs(output_folder, exist_ok=True)
+        output_file = os.path.join(output_folder, "google-services.json")
+        for path in (app_file, output_file):
+            with open(path, "wb") as stream:
+                stream.write(google_data)
+        logs.append(f"  [√] 已写入 Google Services 配置：{app_file}")
+        logs.append(f"  [√] 已同步 Google Services 配置：{output_file}")
 
     # 1.5 按当前机器生成 local.properties（写 Android SDK 路径）
     sdk_dir, sdk_src = build_env.resolve_android_sdk()
@@ -2030,7 +2067,9 @@ def create_game_projects_batch(items,
                                git_remote_base=DEFAULT_GIT_REMOTE_BASE,
                                git_branch=DEFAULT_GIT_BRANCH,
                                git_commit_msg=DEFAULT_GIT_COMMIT_MSG,
-                               landscape=False):
+                               landscape=False,
+                               google_services_source="",
+                               google_services_output=""):
     """严格串行批量创建白包工程，容错继续执行剩余项。
 
     item_cb(idx, event, payload):
@@ -2121,6 +2160,8 @@ def create_game_projects_batch(items,
                 git_branch=git_branch,
                 git_commit_msg=git_commit_msg,
                 landscape=landscape,
+                google_services_source=google_services_source,
+                google_services_output=google_services_output,
             )
             item_warnings = []
             gr = res.get('gradle_result')

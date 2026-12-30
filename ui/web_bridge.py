@@ -390,6 +390,8 @@ class WebBridge:
                     cancel_check=self._batch_cancel.is_set,
                     require_topon=True,
                     init_git=init_git,
+                    google_services_source=str(opts.get('google_services_source', '')).strip().strip('"'),
+                    google_services_output=str(opts.get('google_services_output', '')).strip().strip('"'),
                     git_remote_base=git_remote_base,
                     git_branch=git_branch,
                     git_commit_msg=git_commit_msg,

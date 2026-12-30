@@ -44,6 +44,8 @@ export function BatchGamePage({
 }: Props) {
   const [pageMode, setPageMode] = useState<'create' | 'icon'>('create')
   const [assetDir, setAssetDir] = useState(defaultAssetDir)
+  const [googleServicesSource, setGoogleServicesSource] = useState('')
+  const [googleServicesOutput, setGoogleServicesOutput] = useState('')
   const [iconDir, setIconDir] = useState(defaultIconDir)
   const [initGit, setInitGit] = useState(true)
   const [landscape, setLandscape] = useState(false)
@@ -575,6 +577,10 @@ export function BatchGamePage({
       }
     })
     setItems(prepared)
+    if (Boolean(googleServicesSource.trim()) !== Boolean(googleServicesOutput.trim())) {
+      notify('error', '请选择 Google Services 文件并填写同步输出目录')
+      return
+    }
     setRunning(true)
     setStopping(false)
     setOverallPct(0)
@@ -599,6 +605,8 @@ export function BatchGamePage({
         iconDir,
         {
           init_git: initGit,
+          google_services_source: googleServicesSource,
+          google_services_output: googleServicesOutput,
           landscape,
           git_remote_base: gitRemoteBase,
           git_branch: 'master',
@@ -713,7 +721,7 @@ export function BatchGamePage({
         : selectedItem?.gradle_output || ''
 
   return (
-    <div className="animate-fade-in flex h-full min-h-0 flex-col gap-3.5">
+    <div className="animate-fade-in flex h-full min-h-0 flex-col gap-3.5 overflow-y-auto pr-1">
       {/* 顶部模式切换：创建白包 | 替换图标 */}
       <div className="flex shrink-0 items-center justify-between">
         <div className="inline-flex rounded-xl border border-slate-200/80 bg-slate-100/90 p-0.5 dark:border-white/[0.08] dark:bg-white/[0.05]">
@@ -847,8 +855,30 @@ export function BatchGamePage({
         </div>
       </div>
 
+      {/* Google Services 与创建队列共用 */}
+      <div className="ui-card shrink-0 px-4 py-3">
+        <div className="mb-2 text-[12px] font-semibold text-slate-700 dark:text-slate-200">
+          Google Services 配置 <span className="font-normal text-slate-400">（可选 · 整批共用）</span>
+        </div>
+        <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+          <div className="flex min-w-0 gap-1.5">
+            <input className="ui-input h-[34px] min-w-0 flex-1 py-1" placeholder="选择 google-services.json" value={googleServicesSource}
+              onChange={(e) => setGoogleServicesSource(e.target.value)} />
+            <button className="ui-btn h-[34px] shrink-0 px-3" onClick={async () => {
+              const result = await callApi<{path: string}>('pick_file', '', 'json')
+              if (result.path) setGoogleServicesSource(result.path)
+            }}>选择文件</button>
+          </div>
+          <div className="flex min-w-0 gap-1.5">
+            <input className="ui-input h-[34px] min-w-0 flex-1 py-1" placeholder="同步输出目录" value={googleServicesOutput}
+              onChange={(e) => setGoogleServicesOutput(e.target.value)} />
+            <button className="ui-btn h-[34px] shrink-0 px-3" onClick={() => pickDir(googleServicesOutput, setGoogleServicesOutput)}>浏览</button>
+          </div>
+        </div>
+      </div>
+
       {/* 3. 中部双栏：录入 + 队列 */}
-      <div className="grid min-h-0 flex-1 grid-cols-12 gap-3.5">
+      <div className="grid min-h-[360px] flex-1 grid-cols-12 gap-3.5">
         {/* 左栏：录入 */}
         <div className="ui-card col-span-5 flex min-h-0 flex-col p-4">
           <div className="mb-3 flex shrink-0 items-center justify-between">
