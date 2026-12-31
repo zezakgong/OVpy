@@ -9,6 +9,7 @@ import type { BootstrapData, NavId, ThemeMode, ToastItem } from './types'
 import { ToastContainer, copyText } from './components/ui'
 import { BatchGamePage } from './pages/BatchGamePage'
 import { PrivacyUpdatePage } from './pages/PrivacyUpdatePage'
+import { BatchParsePage } from './pages/BatchParsePage'
 import { PackerPage } from './pages/PackerPage'
 import { PipelinePage } from './pages/PipelinePage'
 import { VersionBumpPage } from './pages/VersionBumpPage'
@@ -46,6 +47,13 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: '工程构建',
     items: [
+      {
+        id: 'batch_parse',
+        label: '批量解析',
+        title: '批量解析工程参数',
+        subtitle: '逐条解析游戏参数，生成白包工程批量粘贴格式',
+        icon: <FileEdit className="h-4 w-4" />,
+      },
       {
         id: 'game',
         label: '创建白包工程',
@@ -449,6 +457,11 @@ export function App() {
                 sample="com.example.game"
                 notify={notify}
               />
+            </div>
+          )}
+          {visited.has('batch_parse') && (
+            <div className={active === 'batch_parse' ? 'h-full' : 'hidden'}>
+              <BatchParsePage notify={notify} />
             </div>
           )}
           {visited.has('privacy_update') && (

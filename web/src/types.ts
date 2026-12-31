@@ -7,6 +7,7 @@ export type NavId =
   | 'google'
   | 'honor'
   | 'privacy_update'
+  | 'batch_parse'
   | 'game'
   | 'version'
   | 'search'

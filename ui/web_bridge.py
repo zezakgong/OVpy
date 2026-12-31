@@ -264,6 +264,33 @@ class WebBridge:
     def parse_topon_ad_text(self, text: str):
         return parse_topon_ad_text(text or '')
 
+    def parse_game_batch_text(self, text: str):
+        import re
+
+        lines = [line.strip() for line in (text or '').splitlines() if line.strip()]
+        if not lines:
+            return {'ok': False, 'error': '请输入游戏参数'}
+        first = lines[0]
+        name_match = re.match(r'^(?:项目名称|游戏名称|应用名称)\s*[:：=]\s*(.+)$', first)
+        name = name_match.group(1).strip() if name_match else first
+        if re.match(r'^(?:(?:包名|应用包名|链接)\s*[:：=]|topon\s*$)', name, re.I):
+            return {'ok': False, 'error': '请在第一行填写项目名称'}
+        sections = re.split(r'^\s*topon\s*$', text, maxsplit=1, flags=re.I | re.M)
+        if len(sections) < 2:
+            return {'ok': False, 'error': '未找到 TopOn 参数段'}
+        topon = re.split(r'^\s*(?:pangle|admob|adsurge|appicad)\s*$', sections[1],
+                         maxsplit=1, flags=re.I | re.M)[0]
+        parsed = parse_topon_ad_text(sections[0] + '\n' + topon)
+        fields = [name, parsed.get('game_package', ''), '', parsed.get('topon_app_id', ''),
+                  parsed.get('topon_app_key', ''), parsed.get('reward_placement_id', '')]
+        labels = ['项目名称', '应用包名', '', 'TopOn AppID', 'AppKey', '外部激励广告位']
+        missing = [label for value, label in zip(fields, labels) if label and not value]
+        if missing:
+            return {'ok': False, 'error': '未识别到：' + '、'.join(missing)}
+        if any('|' in value or '\n' in value for value in fields):
+            return {'ok': False, 'error': '字段不能包含竖线或换行'}
+        return {'ok': True, 'line': ' | '.join(fields)}
+
     def validate_batch_games(self, items: list, icon_dir: str = ''):
         results = validate_batch_items(
             items or [],
