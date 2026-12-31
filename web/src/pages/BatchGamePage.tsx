@@ -46,6 +46,7 @@ export function BatchGamePage({
   const [assetDir, setAssetDir] = useState(defaultAssetDir)
   const [googleServicesSource, setGoogleServicesSource] = useState('')
   const [googleServicesOutput, setGoogleServicesOutput] = useState('')
+  const [googleServicesExtra, setGoogleServicesExtra] = useState('')
   const [iconDir, setIconDir] = useState(defaultIconDir)
   const [initGit, setInitGit] = useState(true)
   const [landscape, setLandscape] = useState(false)
@@ -614,6 +615,10 @@ export function BatchGamePage({
       notify('error', '请选择 Google Services 文件并填写同步输出目录')
       return
     }
+    if (googleServicesExtra.trim() && !googleServicesSource.trim()) {
+      notify('error', '请先选择 Google Services 文件和同步输出目录')
+      return
+    }
     const prepared = batchItems.map((it) => {
       const shouldRun = canRun(it)
       return {
@@ -652,6 +657,7 @@ export function BatchGamePage({
           init_git: initGit,
           google_services_source: googleServicesSource,
           google_services_output: googleServicesOutput,
+          google_services_extra: googleServicesExtra,
           landscape,
           git_remote_base: gitRemoteBase,
           git_branch: 'master',
@@ -925,8 +931,12 @@ export function BatchGamePage({
 
       {/* Google Services 与创建队列共用 */}
       <div className="ui-card shrink-0 px-4 py-3">
-        <div className="mb-2 text-[12px] font-semibold text-slate-700 dark:text-slate-200">
-          Google Services 配置 <span className="font-normal text-slate-400">（可选 · 整批共用）</span>
+        <div className="mb-2 flex items-center justify-between gap-2 text-[12px] font-semibold text-slate-700 dark:text-slate-200">
+          <span>Google Services 配置 <span className="font-normal text-slate-400">（可选 · 整批共用）</span></span>
+          <button type="button" className="ui-btn h-[28px] px-2.5" disabled={running || retrying}
+            onClick={() => { setGoogleServicesSource(''); setGoogleServicesOutput(''); setGoogleServicesExtra('') }}>
+            清空配置
+          </button>
         </div>
         <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
           <div className="flex min-w-0 gap-1.5">
@@ -941,6 +951,14 @@ export function BatchGamePage({
             <input className="ui-input h-[34px] min-w-0 flex-1 py-1" placeholder="同步输出目录" value={googleServicesOutput}
               onChange={(e) => setGoogleServicesOutput(e.target.value)} />
             <button className="ui-btn h-[34px] shrink-0 px-3" onClick={() => pickDir(googleServicesOutput, setGoogleServicesOutput)}>浏览</button>
+          </div>
+          <div className="flex min-w-0 gap-1.5 lg:col-span-2">
+            <input className="ui-input h-[34px] min-w-0 flex-1 py-1" placeholder="选择附加文件（可选，复制到输出目录的工程文件夹）"
+              value={googleServicesExtra} onChange={(e) => setGoogleServicesExtra(e.target.value)} />
+            <button className="ui-btn h-[34px] shrink-0 px-3" onClick={async () => {
+              const result = await callApi<{path: string}>('pick_file', '', 'file')
+              if (result.path) setGoogleServicesExtra(result.path)
+            }}>选择文件</button>
           </div>
         </div>
       </div>

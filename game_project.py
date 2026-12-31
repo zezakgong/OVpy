@@ -1357,7 +1357,8 @@ def create_game_project(game_name, game_package,
                         git_commit_msg=DEFAULT_GIT_COMMIT_MSG,
                         landscape=False,
                         google_services_source="",
-                        google_services_output=""):
+                        google_services_output="",
+                        google_services_extra=""):
     """创建游戏白包工程的核心函数。
 
     返回:
@@ -1402,6 +1403,13 @@ def create_game_project(game_name, game_package,
         raise ValueError(f"包名格式不正确: {clean_package}（例如应为 com.example.game）")
 
     google_data = None
+    if google_services_extra and not google_services_source:
+        raise ValueError("请先选择 Google Services 文件和输出目录")
+    if google_services_extra:
+        if not os.path.isfile(google_services_extra):
+            raise ValueError(f"附加文件不存在：{google_services_extra}")
+        if os.path.basename(google_services_extra).lower() == "google-services.json":
+            raise ValueError("附加文件不能与 google-services.json 同名")
     if bool(google_services_source) != bool(google_services_output):
         raise ValueError("请选择 Google Services 文件并填写输出目录")
     if google_services_source:
@@ -1468,6 +1476,11 @@ def create_game_project(game_name, game_package,
                 stream.write(google_data)
         logs.append(f"  [√] 已写入 Google Services 配置：{app_file}")
         logs.append(f"  [√] 已同步 Google Services 配置：{output_file}")
+        if google_services_extra:
+            extra_file = os.path.join(output_folder, os.path.basename(google_services_extra))
+            if os.path.normcase(os.path.abspath(extra_file)) != os.path.normcase(os.path.abspath(google_services_extra)):
+                shutil.copy2(google_services_extra, extra_file)
+            logs.append(f"  [√] 已同步附加文件：{extra_file}")
 
     # 1.5 按当前机器生成 local.properties（写 Android SDK 路径）
     sdk_dir, sdk_src = build_env.resolve_android_sdk()
@@ -2069,7 +2082,8 @@ def create_game_projects_batch(items,
                                git_commit_msg=DEFAULT_GIT_COMMIT_MSG,
                                landscape=False,
                                google_services_source="",
-                               google_services_output=""):
+                               google_services_output="",
+                               google_services_extra=""):
     """严格串行批量创建白包工程，容错继续执行剩余项。
 
     item_cb(idx, event, payload):
@@ -2162,6 +2176,7 @@ def create_game_projects_batch(items,
                 landscape=landscape,
                 google_services_source=google_services_source,
                 google_services_output=google_services_output,
+                google_services_extra=google_services_extra,
             )
             item_warnings = []
             gr = res.get('gradle_result')

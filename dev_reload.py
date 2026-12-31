@@ -83,9 +83,11 @@ def install(window):
                         ast.parse(path.read_bytes(), filename=str(path))
                 if any(ROOT / "web" / "src" in p.parents for p in changed):
                     result = subprocess.run(["npm.cmd" if os.name == "nt" else "npm", "run", "build"],
-                                            cwd=ROOT / "web", capture_output=True, text=True)
+                                            cwd=ROOT / "web", capture_output=True, text=True,
+                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     if result.returncode:
-                        print("前端构建失败，等待修复", result.stderr, flush=True)
+                        if sys.stderr:
+                            print("前端构建失败，等待修复", result.stderr, file=sys.stderr, flush=True)
                         baseline = current
                         continue
                 state = window.evaluate_js(CAPTURE)
@@ -95,6 +97,7 @@ def install(window):
                 os.execv(sys.executable, [sys.executable, "-B", str(ROOT / "__main__.py"), "--dev"] +
                          (["--debug"] if "--debug" in sys.argv else []))
             except (OSError, ValueError, SyntaxError, RuntimeError) as exc:
-                print("开发模式暂未重载:", exc, flush=True)
+                if sys.stderr:
+                    print("开发模式暂未重载:", exc, file=sys.stderr, flush=True)
                 baseline = pending or baseline
     threading.Thread(target=watch, name="ovtools-dev-monitor", daemon=True).start()

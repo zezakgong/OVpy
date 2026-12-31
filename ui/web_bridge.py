@@ -402,6 +402,7 @@ class WebBridge:
                     init_git=init_git,
                     google_services_source=str(opts.get('google_services_source', '')).strip().strip('"'),
                     google_services_output=str(opts.get('google_services_output', '')).strip().strip('"'),
+                    google_services_extra=str(opts.get('google_services_extra', '')).strip().strip('"'),
                     git_remote_base=git_remote_base,
                     git_branch=git_branch,
                     git_commit_msg=git_commit_msg,
