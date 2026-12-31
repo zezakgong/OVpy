@@ -5,6 +5,8 @@ export type NavId =
   | 'mi'
   | 'packer'
   | 'google'
+  | 'honor'
+  | 'privacy_update'
   | 'game'
   | 'version'
   | 'search'

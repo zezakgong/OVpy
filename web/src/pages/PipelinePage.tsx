@@ -10,12 +10,13 @@ import { Badge, CodeViewer, copyText } from '../components/ui'
 const SAVE_FILE_NAMES: Record<Props['toolId'], (pkg: string) => string> = {
   packer: (pkg) => `打包机日志_${pkg || 'output'}.txt`,
   google: (pkg) => `谷歌签名日志_${pkg || 'output'}.txt`,
+  honor: (pkg) => `荣耀签名指纹_${pkg || 'output'}.txt`,
   ov: (pkg) => `广告配置_${pkg || 'output'}.json`,
   mi: (pkg) => `广告配置_${pkg || 'output'}.json`,
 }
 
 interface Props {
-  toolId: 'ov' | 'mi' | 'packer' | 'google'
+  toolId: 'ov' | 'mi' | 'packer' | 'google' | 'honor'
   convertLabel: string
   resultLabel: string
   placeholder: string

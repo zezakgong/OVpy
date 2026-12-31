@@ -89,6 +89,24 @@ export function CodeViewer({
 }) {
   return (
     <pre
+      tabIndex={0}
+      role="textbox"
+      aria-readonly="true"
+      aria-label="输出内容"
+      onMouseDown={(event) => event.currentTarget.focus()}
+      onKeyDown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!value) return
+          const selection = window.getSelection()
+          if (!selection) return
+          const range = document.createRange()
+          range.selectNodeContents(event.currentTarget)
+          selection.removeAllRanges()
+          selection.addRange(range)
+        }
+      }}
       className={`h-full w-full overflow-auto rounded-xl border border-slate-200/80 bg-slate-50/90 p-3.5 font-mono text-[12px] leading-relaxed text-slate-800 dark:border-white/[0.07] dark:bg-[#090d16] dark:text-slate-200 ${className}`}
     >
       {value || <span className="text-slate-400 dark:text-slate-500">{placeholder}</span>}

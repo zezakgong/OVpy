@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Layers, Clock, CheckCircle2, AlertTriangle, FolderOpen, Play, Square,
   Trash2, Plus, Image as ImageIcon, Terminal, FileText, Copy,
-  Sparkles, Upload, Megaphone, ClipboardPaste, GitBranch,
+  Sparkles, Upload, Megaphone, ClipboardPaste, GitBranch, RotateCcw,
 } from 'lucide-react'
 import { callApi, subscribeBridge } from '../bridge'
 import type {
@@ -83,9 +83,50 @@ export function BatchGamePage({
   itemsRef.current = items
 
   const [selectedUid, setSelectedUid] = useState<string | null>(null)
+  const [liveAssetPath, setLiveAssetPath] = useState('')
+  const [liveIconPath, setLiveIconPath] = useState('')
+  const [liveLookup, setLiveLookup] = useState(false)
+  const selectedForPaths = items.find((item) => item.uid === selectedUid)
+  const previewName = inputMode === 'single' && sName.trim() ? sName : selectedForPaths?.game_name || ''
+  const previewCn = inputMode === 'single' && sName.trim() ? sCn : selectedForPaths?.game_cn_name || ''
+  const previewManualIcon = inputMode === 'single' && sName.trim() ? sIcon : selectedForPaths?.game_icon || ''
+  useEffect(() => {
+    let cancelled = false
+    if (!previewName.trim()) {
+      setLiveAssetPath('')
+      setLiveIconPath('')
+      setLiveLookup(false)
+      return
+    }
+    setLiveLookup(true)
+    setLiveAssetPath('')
+    setLiveIconPath('')
+    const timer = window.setTimeout(async () => {
+      try {
+        const [asset, icon] = await Promise.all([
+          callApi<{path: string}>('lookup_game_asset', previewName, previewCn, assetDir),
+          previewManualIcon ? Promise.resolve({path: previewManualIcon})
+            : callApi<{path: string}>('lookup_game_icon', previewName, iconDir),
+        ])
+        if (!cancelled) {
+          setLiveAssetPath(asset.path || '')
+          setLiveIconPath(icon.path || '')
+        }
+      } catch {
+        if (!cancelled) {
+          setLiveAssetPath('')
+          setLiveIconPath('')
+        }
+      } finally {
+        if (!cancelled) setLiveLookup(false)
+      }
+    }, 400)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [previewName, previewCn, previewManualIcon, assetDir, iconDir])
   const [logTab, setLogTab] = useState<'summary' | 'item' | 'gradle'>('summary')
   const [summaryText, setSummaryText] = useState('')
   const [running, setRunning] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [overallPct, setOverallPct] = useState(0)
   const [overallMsg, setOverallMsg] = useState('')
@@ -198,7 +239,7 @@ export function BatchGamePage({
   useEffect(() => {
     const name = sName.trim()
     const curIcon = sIconRef.current.trim()
-    if (!name || !iconDir.trim()) {
+    if (!name) {
       if (sAutoIconRef.current && curIcon === sAutoIconRef.current) {
         sAutoIconRef.current = ''
         setSIcon('')
@@ -253,7 +294,7 @@ export function BatchGamePage({
 
   // 修改共用图标根目录时，仅对尚未进入终态的未指定手动图标条目重新匹配
   useEffect(() => {
-    if (!iconDir.trim() || !itemsRef.current.length) return
+    if (!itemsRef.current.length) return
     const timer = window.setTimeout(() => {
       const pending = itemsRef.current.filter(
         (it) => !it.game_icon && !isTerminalStatus(it.status) && it.status !== 'running',
@@ -296,14 +337,15 @@ export function BatchGamePage({
         }
       })
       setItems(merged)
+      return merged
     } catch (e: any) {
       setItems(nextList)
       notify('error', e.message || String(e))
+      return null
     }
   }
 
   const lookupIconForItems = (added: BatchItemState[], rootDir: string) => {
-    if (!rootDir.trim()) return
     added.forEach(async (it) => {
       try {
         if (it.game_icon) {
@@ -387,7 +429,9 @@ export function BatchGamePage({
     let text = raw ?? ''
     if (raw === null) {
       try {
-        text = await navigator.clipboard.readText()
+        const result = await callApi<{ok: boolean; text?: string; error?: string}>('read_clipboard_text')
+        if (!result.ok) throw new Error(result.error || '无法读取剪贴板')
+        text = result.text || ''
       } catch {
         notify('warn', '无法直接读取剪贴板，请手动粘贴到输入框')
         return
@@ -558,15 +602,20 @@ export function BatchGamePage({
     setOverallMsg('')
   }
 
-  const executeBatch = async () => {
-    const runnable = items.filter(isRunnableItem)
+  const executeBatch = async (batchItems = items, onlyIds?: Set<string>) => {
+    const canRun = (item: BatchItemState) => isRunnableItem(item) && (!onlyIds || onlyIds.has(item.uid))
+    const runnable = batchItems.filter(canRun)
     if (!runnable.length) {
       notify('warn', '没有可执行的有效工程，请检查校验错误或勾选项')
       return
     }
     setSkipModalOpen(false)
-    const prepared = items.map((it) => {
-      const shouldRun = isRunnableItem(it)
+    if (Boolean(googleServicesSource.trim()) !== Boolean(googleServicesOutput.trim())) {
+      notify('error', '请选择 Google Services 文件并填写同步输出目录')
+      return
+    }
+    const prepared = batchItems.map((it) => {
+      const shouldRun = canRun(it)
       return {
         ...it,
         status: shouldRun ? ('queued' as const) : it.status,
@@ -577,10 +626,6 @@ export function BatchGamePage({
       }
     })
     setItems(prepared)
-    if (Boolean(googleServicesSource.trim()) !== Boolean(googleServicesOutput.trim())) {
-      notify('error', '请选择 Google Services 文件并填写同步输出目录')
-      return
-    }
     setRunning(true)
     setStopping(false)
     setOverallPct(0)
@@ -615,10 +660,12 @@ export function BatchGamePage({
       )
       if (!res.ok) {
         setRunning(false)
+        setItems(batchItems)
         notify('error', res.error || '启动失败')
       }
     } catch (e: any) {
       setRunning(false)
+      setItems(batchItems)
       notify('error', e.message || String(e))
     }
   }
@@ -636,6 +683,29 @@ export function BatchGamePage({
       return
     }
     await executeBatch()
+  }
+
+  const handleRetryFailures = async () => {
+    if (running || retrying) return
+    const failures = itemsRef.current.filter((item) => item.status === 'error' && item.enabled)
+    if (!failures.length) return
+    const ids = new Set(failures.map((item) => item.uid))
+    const reset = itemsRef.current.map((item) => ids.has(item.uid)
+      ? { ...item, status: 'idle' as const, pct: 0, detail: '', logs: [], gradle_output: '' }
+      : item)
+    setRetrying(true)
+    try {
+      const validated = await revalidateAndSet(reset)
+      if (!validated) return
+      const invalid = validated.filter((item) => ids.has(item.uid) && !item.valid)
+      if (invalid.length) {
+        notify('warn', `${invalid.length} 个失败工程未通过重新校验，请查看队列中的提示`)
+        return
+      }
+      await executeBatch(validated, ids)
+    } finally {
+      setRetrying(false)
+    }
   }
 
   const handleStopBatch = async () => {
@@ -768,45 +838,43 @@ export function BatchGamePage({
 
       {/* 2. 共用配置卡 */}
       <div className="ui-card shrink-0 px-4 py-3">
-        <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-3">
-          <div>
+        <div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <div className="min-w-0">
             <label
               className="mb-1 block text-[11.5px] font-semibold text-slate-600 dark:text-slate-300"
               title="主目录未命中时自动回退至 \\192.168.3.104\ydwxapks\H5工程 按项目名匹配 app/src/main/assets/game"
             >
-              游戏资源目录（整批共用 · 未命中回退 H5工程）
+              当前匹配的游戏资源
             </label>
             <div className="flex gap-1.5">
-              <ClearableInput
-                value={assetDir}
-                onChangeValue={setAssetDir}
-                placeholder="例如：G:\GameAsset\2026-11-16"
-                className="h-[34px] py-1"
-              />
+              <input readOnly value={liveAssetPath} title={liveAssetPath}
+                placeholder={liveLookup ? '正在查找…' : previewName ? '未找到游戏资源' : '输入或选择项目后自动匹配'}
+                className="ui-input h-[34px] min-w-0 flex-1 py-1" />
               <button onClick={() => pickDir(assetDir, setAssetDir)} className="ui-btn h-[34px] shrink-0 px-3">
                 浏览
               </button>
             </div>
+            <ClearableInput value={assetDir} onChangeValue={setAssetDir}
+              placeholder="游戏资源查找根目录（留空使用默认目录）" className="mt-1 h-[30px] py-1 text-[11px]" />
           </div>
-          <div>
+          <div className="min-w-0">
             <label className="mb-1 block text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
-              图标素材目录（整批共用）
+              当前匹配的图标
             </label>
             <div className="flex gap-1.5">
-              <ClearableInput
-                value={iconDir}
-                onChangeValue={setIconDir}
-                placeholder="按 <目录>/<项目名>/ 自动匹配"
-                className="h-[34px] py-1"
-              />
+              <input readOnly value={liveIconPath} title={liveIconPath}
+                placeholder={liveLookup ? '正在查找…' : previewName ? '未找到图标' : '输入或选择项目后自动匹配'}
+                className="ui-input h-[34px] min-w-0 flex-1 py-1" />
               <button onClick={() => pickDir(iconDir, setIconDir)} className="ui-btn h-[34px] shrink-0 px-3">
                 浏览
               </button>
             </div>
+            <ClearableInput value={iconDir} onChangeValue={setIconDir}
+              placeholder="图标查找根目录（留空使用默认目录）" className="mt-1 h-[30px] py-1 text-[11px]" />
           </div>
           <button
             onClick={() => callApi('open_path', outputDir)}
-            className="ui-btn h-[34px] shrink-0"
+            className="ui-btn h-[34px] shrink-0 whitespace-nowrap"
             title={outputDir}
           >
             <FolderOpen className="h-3.5 w-3.5" />
@@ -1071,6 +1139,12 @@ export function BatchGamePage({
                     <Trash2 className="h-3.5 w-3.5" />
                     清空
                   </button>
+                  <button onClick={handleRetryFailures}
+                    disabled={retrying || !items.some((item) => item.status === 'error' && item.enabled)}
+                    className="ui-btn" title="重新校验并执行已勾选的失败工程">
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {retrying ? '正在校验…' : '重试失败项'}
+                  </button>
                   <button onClick={handleStartBatch} disabled={!metrics.ready} className="ui-btn-primary">
                     <Play className="h-3.5 w-3.5 fill-current" />
                     开始批量创建 ({metrics.ready})
@@ -1211,7 +1285,7 @@ export function BatchGamePage({
         runnableCount={metrics.ready}
         invalidItems={items.filter((it) => !isTerminalStatus(it.status) && !it.valid)}
         onCancel={() => setSkipModalOpen(false)}
-        onConfirm={executeBatch}
+        onConfirm={() => executeBatch()}
       />
     </div>
   )

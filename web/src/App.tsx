@@ -8,6 +8,7 @@ import { callApi } from './bridge'
 import type { BootstrapData, NavId, ThemeMode, ToastItem } from './types'
 import { ToastContainer, copyText } from './components/ui'
 import { BatchGamePage } from './pages/BatchGamePage'
+import { PrivacyUpdatePage } from './pages/PrivacyUpdatePage'
 import { PackerPage } from './pages/PackerPage'
 import { PipelinePage } from './pages/PipelinePage'
 import { VersionBumpPage } from './pages/VersionBumpPage'
@@ -65,6 +66,20 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
         title: '谷歌替换签名导出',
         subtitle: '静默调用 pepk.jar 导出 Play Encrypt Private Key ZIP 文件',
         icon: <KeyRound className="h-4 w-4" />,
+      },
+      {
+        id: 'honor',
+        label: '荣耀签名查询',
+        title: '荣耀签名 SHA-256 指纹',
+        subtitle: '输入应用包名，查询对应 JKS 文件的签名证书指纹',
+        icon: <KeyRound className="h-4 w-4" />,
+      },
+      {
+        id: 'privacy_update',
+        label: '荣耀隐私协议更新',
+        title: '荣耀隐私模板更新',
+        subtitle: '拉取工程远程更新，同步隐私弹窗和协议链接',
+        icon: <ShieldCheck className="h-4 w-4" />,
       },
       {
         id: 'version',
@@ -422,6 +437,23 @@ export function App() {
                 sample={boot?.samples.google || ''}
                 notify={notify}
               />
+            </div>
+          )}
+          {visited.has('honor') && (
+            <div className={active === 'honor' ? 'h-full' : 'hidden'}>
+              <PipelinePage
+                toolId="honor"
+                convertLabel="查询 SHA-256 指纹"
+                resultLabel="查询结果"
+                placeholder="输入应用包名，例如 com.example.game"
+                sample="com.example.game"
+                notify={notify}
+              />
+            </div>
+          )}
+          {visited.has('privacy_update') && (
+            <div className={active === 'privacy_update' ? 'h-full' : 'hidden'}>
+              <PrivacyUpdatePage notify={notify} />
             </div>
           )}
           {visited.has('version') && (

@@ -28,12 +28,12 @@ from ..image_util import (
     ALLOWED_IMAGE_EXTS, MAX_IMAGE_BYTES, image_to_thumbnail_data_url,
 )
 from ..game_project import (
-    DEFAULT_GAME_ASSET_DIR, DEFAULT_GAME_ICON_ROOT_DIR, DEFAULT_GIT_BRANCH,
+    DEFAULT_GAME_ASSET_DIR, DEFAULT_GAME_ICON_ROOT_DIR, DEFAULT_H5_PROJECT_ROOT_DIR, DEFAULT_GIT_BRANCH,
     DEFAULT_GIT_COMMIT_MSG, DEFAULT_GIT_REMOTE_BASE, DEFAULT_OUTPUT_PATH,
     create_game_projects_batch, find_existing_project_icon,
     find_project_icon_file, format_batch_summary, parse_batch_game_project_input,
     parse_topon_ad_text, replace_project_icon, replace_project_icons_batch,
-    validate_batch_items,
+    validate_batch_items, _resolve_game_asset_source,
 )
 from ..mi_ads import load_template as load_mi_template, save_template as save_mi_template
 from ..ov_dkj import ov_dkj_pipeline
@@ -48,6 +48,8 @@ from ..packer import (
     packer_pipeline,
 )
 from ..google_sign import google_sign_pipeline
+from ..honor_jks import honor_jks_pipeline
+from ..privacy_update import privacy_update_pipeline
 from ..version_bump import (
     DEFAULT_COMMIT_MESSAGE, check_project_match, version_bump_pipeline,
 )
@@ -69,6 +71,8 @@ _PIPELINES = {
     'mi': mi_pipeline,
     'packer': packer_pipeline,
     'google': google_sign_pipeline,
+    'honor': honor_jks_pipeline,
+    'privacy_update': privacy_update_pipeline,
     'version': version_bump_pipeline,
 }
 
@@ -269,6 +273,12 @@ class WebBridge:
             require_topon=True,
         )
         return {'results': results}
+
+    def lookup_game_asset(self, game_name: str, game_cn_name: str = '', asset_dir: str = ''):
+        archive, directory, _ = _resolve_game_asset_source(
+            (asset_dir or '').strip() or DEFAULT_GAME_ASSET_DIR,
+            game_cn_name, game_name, DEFAULT_H5_PROJECT_ROOT_DIR)
+        return {'path': archive or directory or ''}
 
     def lookup_game_icon(self, game_name: str, icon_dir: str = ''):
         root = (icon_dir or '').strip() or DEFAULT_GAME_ICON_ROOT_DIR
@@ -521,6 +531,33 @@ class WebBridge:
         res = replace_project_icons_batch(tasks or [])
         return {'ok': res['fail_count'] == 0, **res}
 
+    def resolve_privacy_project(self, text: str):
+        from ..project_search import calculate_project_match_score
+
+        clean = (text or '').strip().strip('"').strip("'")
+        if not clean:
+            return {'path': '', 'candidates': [], 'message': ''}
+        if os.path.isdir(clean):
+            return {'path': os.path.normpath(clean), 'candidates': [], 'message': '已选择工程目录'}
+        if os.path.isabs(clean) or '/' in clean or '\\' in clean:
+            return {'path': '', 'candidates': [], 'message': '工程目录不存在'}
+        with self._scan_lock:
+            if not self._projects_cache:
+                self._projects_cache = ps_scan_projects()
+            cached = list(self._projects_cache)
+        matches = ps_search_projects(clean, projects_cache=cached)
+        if not matches:
+            return {'path': '', 'candidates': [], 'message': f'未找到匹配「{clean}」的工程'}
+        best_score = calculate_project_match_score(clean, matches[0])
+        best = [p for p in matches if calculate_project_match_score(clean, p) == best_score]
+        if len(best) > 1:
+            candidates = [{'name': p.get('app_name') or p.get('folder_name') or '',
+                           'path': p['path'], 'package': p.get('package_name', '')}
+                          for p in best]
+            return {'path': '', 'candidates': candidates, 'message': '找到多个同分工程，请选择'}
+        path = os.path.normpath(best[0]['path'])
+        return {'path': path, 'candidates': [], 'message': f'已匹配：{path}'}
+
     # ------------------------------------------------------------------ Packer Project Check
     def check_packer_project(self, project_dir: str):
         from ..project_search import calculate_project_match_score
@@ -730,6 +767,47 @@ class WebBridge:
         return {'ok': _open_os_path(target), 'path': target}
 
     # ------------------------------------------------------------------ OS Dialogs & Shell
+    def read_clipboard_text(self):
+        """由用户点击触发，读取 Windows 剪贴板中的 Unicode 文本。"""
+        if os.name != 'nt':
+            return {'ok': False, 'error': '当前系统暂不支持直接读取剪贴板'}
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.GetClipboardData.argtypes = [wintypes.UINT]
+        user32.GetClipboardData.restype = wintypes.HANDLE
+        user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalUnlock.restype = wintypes.BOOL
+        for _ in range(5):
+            if user32.OpenClipboard(None):
+                break
+            time.sleep(0.05)
+        else:
+            return {'ok': False, 'error': '剪贴板正被其他程序占用，请重试'}
+        try:
+            if not user32.IsClipboardFormatAvailable(13):
+                return {'ok': True, 'text': ''}
+            handle = user32.GetClipboardData(13)
+            if not handle:
+                return {'ok': False, 'error': '无法获取剪贴板文本'}
+            pointer = kernel32.GlobalLock(handle)
+            if not pointer:
+                return {'ok': False, 'error': '无法读取剪贴板文本'}
+            try:
+                return {'ok': True, 'text': ctypes.wstring_at(pointer)}
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+
     def open_path(self, path: str):
         ok = _open_os_path(path)
         return {'ok': ok, 'path': path}
